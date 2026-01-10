@@ -1,0 +1,174 @@
+"""
+AI Agent Platform - Main FastAPI Application
+
+Provides RESTful API and WebSocket endpoints for managing AI agents,
+users, conversations, and documents.
+"""
+import logging
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.config import settings
+from app.utils.logging import setup_logging
+from app.utils.database import connect_to_databases, close_database_connections
+from app.api.routes import users, agents
+
+# Setup logging
+setup_logging()
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Application lifespan manager.
+
+    Handles startup and shutdown events:
+    - Startup: Connect to databases, initialize services
+    - Shutdown: Close database connections
+    """
+    # Startup
+    logger.info("Starting AI Agent Platform...")
+    logger.info(f"Environment: {settings.ENVIRONMENT}")
+    logger.info(f"Debug mode: {settings.DEBUG}")
+
+    try:
+        await connect_to_databases()
+        logger.info("Application startup complete")
+    except Exception as e:
+        logger.error(f"Failed to start application: {e}")
+        raise
+
+    yield
+
+    # Shutdown
+    logger.info("Shutting down AI Agent Platform...")
+    await close_database_connections()
+    logger.info("Application shutdown complete")
+
+
+# Create FastAPI application
+app = FastAPI(
+    title="AI Agent Platform API",
+    description="API for building and deploying custom AI agents with document access and multi-model support",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs" if settings.DEBUG else None,
+    redoc_url="/redoc" if settings.DEBUG else None,
+)
+
+# CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.ALLOWED_ORIGINS.split(","),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["*"],
+)
+
+
+# Exception handlers
+@app.exception_handler(Exception)
+async def global_exception_handler(request, exc):
+    """Global exception handler for unhandled errors."""
+    logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "Internal server error"}
+    )
+
+
+# Include routers
+app.include_router(users.router)
+app.include_router(agents.router)
+
+
+# Health check endpoints
+@app.get("/health", tags=["health"])
+async def health_check():
+    """
+    Basic health check endpoint.
+
+    Returns:
+        Status OK if application is running
+    """
+    return {
+        "status": "healthy",
+        "environment": settings.ENVIRONMENT,
+        "version": "1.0.0"
+    }
+
+
+@app.get("/health/detailed", tags=["health"])
+async def detailed_health_check():
+    """
+    Detailed health check including database connectivity.
+
+    Returns:
+        Detailed status of all services
+    """
+    from app.utils.database import db_manager
+
+    health_status = {
+        "status": "healthy",
+        "environment": settings.ENVIRONMENT,
+        "version": "1.0.0",
+        "services": {}
+    }
+
+    # Check MongoDB
+    try:
+        await db_manager.mongodb.command('ping')
+        health_status["services"]["mongodb"] = "connected"
+    except Exception as e:
+        health_status["services"]["mongodb"] = f"error: {str(e)}"
+        health_status["status"] = "degraded"
+
+    # Check ElasticSearch
+    try:
+        await db_manager.elasticsearch.ping()
+        health_status["services"]["elasticsearch"] = "connected"
+    except Exception as e:
+        health_status["services"]["elasticsearch"] = f"error: {str(e)}"
+        health_status["status"] = "degraded"
+
+    # Check Qdrant
+    try:
+        db_manager.qdrant.get_collections()
+        health_status["services"]["qdrant"] = "connected"
+    except Exception as e:
+        health_status["services"]["qdrant"] = f"error: {str(e)}"
+        health_status["status"] = "degraded"
+
+    return health_status
+
+
+@app.get("/", tags=["root"])
+async def root():
+    """
+    Root endpoint.
+
+    Returns:
+        Welcome message and API information
+    """
+    return {
+        "message": "AI Agent Platform API",
+        "version": "1.0.0",
+        "docs": "/docs" if settings.DEBUG else "Documentation disabled in production",
+        "health": "/health"
+    }
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "app.main:app",
+        host=settings.API_HOST,
+        port=settings.API_PORT,
+        reload=settings.DEBUG,
+        log_level="debug" if settings.DEBUG else "info"
+    )
