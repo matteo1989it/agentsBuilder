@@ -4,20 +4,25 @@ Agent runtime using LangGraph.
 Executes agents with:
 - Variable interpolation in prompts
 - Model provider selection
-- Tool execution (future)
+- Tool execution (MCP servers)
 - State management
 - Streaming support
 """
 import logging
-from typing import AsyncIterator, Dict, Any, List, Optional
+from typing import AsyncIterator, Dict, Any, List, Optional, Callable
 from datetime import datetime
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
+from langchain.tools import StructuredTool
+from langchain.agents import AgentExecutor, create_openai_functions_agent
+from langchain.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
 from app.agents.providers import get_model_provider, stream_chat_response, get_chat_response
 from app.variables.service import VariableService
 from app.variables.interpolation import VariableInterpolator
 from app.models.conversation import Message
+from app.mcp.client import mcp_manager, MCPServerConfig, MCPClient
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +49,74 @@ class AgentRuntime:
         self.db = db
         self.variable_service = VariableService(db)
         self.interpolator = VariableInterpolator()
+        self._mcp_clients: Dict[str, MCPClient] = {}
+
+    async def _initialize_mcp_tools(self, agent: Dict[str, Any]) -> List[StructuredTool]:
+        """
+        Initialize MCP tools for an agent.
+
+        Args:
+            agent: Agent document from MongoDB
+
+        Returns:
+            List of LangChain StructuredTool objects
+        """
+        tools = []
+        agent_tools_config = agent.get("tools", [])
+
+        for tool_config in agent_tools_config:
+            tool_type = tool_config.get("type")
+
+            # Only handle MCP servers
+            if tool_type != "mcp_server":
+                logger.warning(f"Unsupported tool type: {tool_type}")
+                continue
+
+            tool_name = tool_config.get("name")
+            server_config_dict = tool_config.get("config", {})
+
+            try:
+                # Get or create MCP client
+                server_config = MCPServerConfig(**server_config_dict)
+                mcp_client = mcp_manager.get_client(tool_name, server_config)
+
+                # Discover tools from server
+                mcp_tools = await mcp_client.discover_tools()
+                logger.info(f"Discovered {len(mcp_tools)} tools from MCP server: {tool_name}")
+
+                # Create LangChain tools for each MCP tool
+                for mcp_tool in mcp_tools:
+                    # Create async function that calls the MCP tool
+                    async def call_mcp_tool(
+                        client=mcp_client,
+                        tool_name=mcp_tool.name,
+                        **kwargs
+                    ):
+                        """Call MCP tool with parameters."""
+                        result = await client.call_tool(tool_name, kwargs)
+                        return result.get("data", result)
+
+                    # Build parameter schema for LangChain
+                    required_params = [
+                        name for name, param in mcp_tool.parameters.items()
+                        if param.required
+                    ]
+
+                    # Create StructuredTool
+                    langchain_tool = StructuredTool.from_function(
+                        coroutine=call_mcp_tool,
+                        name=mcp_tool.name,
+                        description=mcp_tool.description,
+                        return_direct=False
+                    )
+
+                    tools.append(langchain_tool)
+
+            except Exception as e:
+                logger.error(f"Failed to initialize MCP server '{tool_name}': {e}")
+                # Continue with other tools even if one fails
+
+        return tools
 
     async def execute_agent(
         self,
@@ -162,11 +235,114 @@ class AgentRuntime:
             logger.error(f"Failed to initialize model provider: {e}")
             raise ValueError(f"Model provider error: {str(e)}")
 
-        # Execute model
+        # Check if agent has tools
+        agent_tools_config = agent.get("tools", [])
+        if agent_tools_config:
+            # Initialize MCP tools
+            tools = await self._initialize_mcp_tools(agent)
+
+            if tools:
+                logger.info(f"Agent has {len(tools)} tools available")
+                # Use agent executor with tools
+                return await self._execute_with_tools(
+                    model, messages, tools, streaming
+                )
+
+        # Execute without tools (direct chat)
         if streaming:
             return self._stream_response(model, messages)
         else:
             return await get_chat_response(model, messages)
+
+    async def _execute_with_tools(
+        self,
+        model,
+        messages: List[Dict[str, str]],
+        tools: List[StructuredTool],
+        streaming: bool = False
+    ) -> AsyncIterator[str] | str:
+        """
+        Execute agent with tool support using LangChain agent executor.
+
+        Args:
+            model: LangChain chat model
+            messages: Chat messages
+            tools: List of tools
+            streaming: Enable streaming (simplified for tools)
+
+        Returns:
+            Agent response (streaming not fully supported with tools yet)
+        """
+        try:
+            # Extract system message and chat history
+            system_message = None
+            chat_history = []
+
+            for msg in messages:
+                if msg["role"] == "system":
+                    system_message = msg["content"]
+                elif msg["role"] in ["user", "assistant"]:
+                    chat_history.append(msg)
+
+            # Build prompt template for agent
+            prompt_messages = []
+            if system_message:
+                prompt_messages.append(("system", system_message))
+
+            prompt_messages.extend([
+                MessagesPlaceholder(variable_name="chat_history"),
+                ("human", "{input}"),
+                MessagesPlaceholder(variable_name="agent_scratchpad"),
+            ])
+
+            prompt = ChatPromptTemplate.from_messages(prompt_messages)
+
+            # Create OpenAI functions agent
+            agent = create_openai_functions_agent(model, tools, prompt)
+
+            # Create agent executor
+            agent_executor = AgentExecutor(
+                agent=agent,
+                tools=tools,
+                verbose=True,
+                handle_parsing_errors=True,
+                max_iterations=10
+            )
+
+            # Convert chat history to LangChain messages
+            langchain_history = []
+            for msg in chat_history[:-1]:  # Exclude last message (current input)
+                if msg["role"] == "user":
+                    langchain_history.append(HumanMessage(content=msg["content"]))
+                elif msg["role"] == "assistant":
+                    langchain_history.append(AIMessage(content=msg["content"]))
+
+            # Get current user input
+            current_input = chat_history[-1]["content"] if chat_history else ""
+
+            # Execute agent
+            logger.info("Executing agent with tools...")
+            result = await agent_executor.ainvoke({
+                "input": current_input,
+                "chat_history": langchain_history
+            })
+
+            # Extract output
+            output = result.get("output", "")
+            logger.info(f"Agent execution completed with tools")
+
+            # For now, return full output (streaming with tools is complex)
+            if streaming:
+                # Simulate streaming by yielding output
+                async def stream_output():
+                    yield output
+                return stream_output()
+            else:
+                return output
+
+        except Exception as e:
+            logger.error(f"Error executing agent with tools: {e}")
+            raise
 
     async def _stream_response(
         self,

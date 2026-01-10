@@ -68,7 +68,29 @@ Backend runs at http://localhost:8000
 
 API documentation: http://localhost:8000/docs
 
-### 4. Test the Chat (Optional but Recommended!)
+### 4. Setup MCP Server (Optional - For Social Analytics)
+
+To enable Instagram/Facebook insights tools:
+
+```bash
+cd mcp-servers/social-analytics
+
+# Install dependencies
+pip install -r requirements.txt
+
+# Configure Bang API
+cp .env.example .env
+# Edit .env with your BANG_API_KEY
+
+# Run MCP server
+python main.py
+```
+
+MCP server runs at http://localhost:8001
+
+See [mcp-servers/social-analytics/README.md](mcp-servers/social-analytics/README.md) for details.
+
+### 5. Test the Chat (Optional but Recommended!)
 
 A minimal test UI is included for testing the WebSocket chat:
 
@@ -92,7 +114,7 @@ The test UI provides:
 
 See [test-ui/README.md](test-ui/README.md) for detailed instructions.
 
-### 5. Setup LogTo
+### 6. Setup LogTo
 
 **Option A: Cloud** (Recommended)
 1. Sign up at https://cloud.logto.io
@@ -133,8 +155,13 @@ agentsBuilder/
 │   ├── chat.html           # Standalone chat UI
 │   ├── setup-test-agent.sh # Setup helper script
 │   └── README.md           # Test UI documentation
+├── mcp-servers/             # MCP server implementations ✨
+│   └── social-analytics/    # Social media insights MCP server
+│       ├── main.py          # FastAPI MCP server
+│       ├── bang_client.py   # Bang API integration
+│       ├── config.py        # Server configuration
+│       └── README.md        # Setup and usage docs
 ├── frontend/                # Next.js frontend (Week 7-8)
-├── mcp-servers/             # MCP server implementations (Week 5-6)
 ├── sdk/                     # Client SDKs (Week 15-18)
 ├── docker-compose.dev.yml   # Development databases
 └── CLAUDE.md                # Detailed project specification
@@ -169,13 +196,20 @@ agentsBuilder/
 - [x] Conversation persistence
 - [x] Test chat UI
 
-### 🎯 Next (Week 5-6: MCP Servers)
+### ✅ Completed (Week 5-6: MCP Servers & Tool Integration)
 
-- [ ] MCP server template
-- [ ] Social analytics tools (Instagram insights)
-- [ ] Integration with existing FastAPI service
-- [ ] User profile mapping (role → Instagram profile)
-- [ ] Agent with MCP tool execution
+- [x] Social Analytics MCP server (FastAPI)
+- [x] Bang API client with full endpoint support
+- [x] Instagram insights tools
+- [x] Facebook insights tools
+- [x] Profile management and feed endpoints
+- [x] Generic MCP client in backend (works with ANY MCP server)
+- [x] MCP client manager for multiple servers
+- [x] Tool discovery and validation
+- [x] LangChain tool integration
+- [x] Agent runtime with tool execution support
+- [x] Example agent creation script
+- [x] Comprehensive documentation
 
 ### 📅 Upcoming
 
@@ -327,4 +361,4 @@ curl http://localhost:27017  # Should see "It looks like you are trying to acces
 ---
 
 **Last Updated**: January 10, 2025
-**Version**: 1.0.0 (Week 1-2 Complete)
+**Version**: 1.2.0 (Week 1-6 Complete - Core Infrastructure, Agent Runtime & MCP Integration)

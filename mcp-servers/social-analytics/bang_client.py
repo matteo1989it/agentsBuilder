@@ -21,36 +21,45 @@ class BangAPIClient:
         self.headers = settings.bang_headers
         self.timeout = settings.BANG_API_TIMEOUT
 
-    async def get_instagram_metrics(
+    async def get_instagram_insights(
         self,
-        profile_id: str,
-        metrics: Optional[List[str]] = None,
-        period: str = "last_30_days"
+        metric: str,
+        profile_id: Optional[str] = None,
+        date_range: Optional[str] = None,
+        group_by: Optional[str] = None,
+        aggregation: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Get Instagram metrics for a profile.
+        Get Instagram insights from Bang API.
 
         Args:
-            profile_id: Instagram profile ID
-            metrics: List of metric names to retrieve (None = all available)
-            period: Time period for metrics
+            metric: Metric to retrieve (e.g., 'reach', 'impressions', 'engagement')
+            profile_id: Optional profile ID filter
+            date_range: Optional date range filter (e.g., 'last_7_days', 'last_30_days')
+            group_by: Optional grouping (e.g., 'day', 'week', 'month')
+            aggregation: Optional aggregation method (e.g., 'sum', 'avg', 'max', 'min')
 
         Returns:
-            Dictionary containing Instagram metrics
+            Dictionary containing Instagram insights
 
         Raises:
             httpx.HTTPError: If API request fails
         """
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                # Construct endpoint - adjust based on actual Bang API structure
-                url = f"{self.base_url}/instagram/{profile_id}/metrics"
+                url = f"{self.base_url}/instagram/insights/{metric}"
 
-                params = {"period": period}
-                if metrics:
-                    params["metrics"] = ",".join(metrics)
+                params = {}
+                if profile_id:
+                    params["profile_id"] = profile_id
+                if date_range:
+                    params["date_range"] = date_range
+                if group_by:
+                    params["group_by"] = group_by
+                if aggregation:
+                    params["aggregation"] = aggregation
 
-                logger.info(f"Fetching Instagram metrics for profile: {profile_id}")
+                logger.info(f"Fetching Instagram insights for metric: {metric}")
 
                 response = await client.get(
                     url,
@@ -60,43 +69,53 @@ class BangAPIClient:
                 response.raise_for_status()
 
                 data = response.json()
-                logger.info(f"Successfully retrieved Instagram metrics for {profile_id}")
+                logger.info(f"Successfully retrieved Instagram insights for {metric}")
 
                 return data
 
         except httpx.HTTPError as e:
-            logger.error(f"Bang API error fetching Instagram metrics: {e}")
+            logger.error(f"Bang API error fetching Instagram insights: {e}")
             raise
 
-    async def get_facebook_metrics(
+    async def get_facebook_insights(
         self,
-        page_id: str,
-        metrics: Optional[List[str]] = None,
-        period: str = "last_30_days"
+        metric: str,
+        profile_id: Optional[str] = None,
+        date_range: Optional[str] = None,
+        group_by: Optional[str] = None,
+        aggregation: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Get Facebook metrics for a page.
+        Get Facebook insights from Bang API.
 
         Args:
-            page_id: Facebook page ID
-            metrics: List of metric names to retrieve
-            period: Time period for metrics
+            metric: Metric to retrieve (e.g., 'page_impressions', 'page_engaged_users')
+            profile_id: Optional profile ID filter
+            date_range: Optional date range filter (e.g., 'last_7_days', 'last_30_days')
+            group_by: Optional grouping (e.g., 'day', 'week', 'month')
+            aggregation: Optional aggregation method (e.g., 'sum', 'avg', 'max', 'min')
 
         Returns:
-            Dictionary containing Facebook metrics
+            Dictionary containing Facebook insights
 
         Raises:
             httpx.HTTPError: If API request fails
         """
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                url = f"{self.base_url}/facebook/{page_id}/metrics"
+                url = f"{self.base_url}/facebook/insights/{metric}"
 
-                params = {"period": period}
-                if metrics:
-                    params["metrics"] = ",".join(metrics)
+                params = {}
+                if profile_id:
+                    params["profile_id"] = profile_id
+                if date_range:
+                    params["date_range"] = date_range
+                if group_by:
+                    params["group_by"] = group_by
+                if aggregation:
+                    params["aggregation"] = aggregation
 
-                logger.info(f"Fetching Facebook metrics for page: {page_id}")
+                logger.info(f"Fetching Facebook insights for metric: {metric}")
 
                 response = await client.get(
                     url,
@@ -106,59 +125,29 @@ class BangAPIClient:
                 response.raise_for_status()
 
                 data = response.json()
-                logger.info(f"Successfully retrieved Facebook metrics for {page_id}")
+                logger.info(f"Successfully retrieved Facebook insights for {metric}")
 
                 return data
 
         except httpx.HTTPError as e:
-            logger.error(f"Bang API error fetching Facebook metrics: {e}")
+            logger.error(f"Bang API error fetching Facebook insights: {e}")
             raise
 
-    async def get_meta_insights(
-        self,
-        profile_id: str,
-        platform: str = "instagram",
-        period: str = "last_30_days"
-    ) -> Dict[str, Any]:
+    async def list_profiles(self) -> List[Dict[str, Any]]:
         """
-        Get comprehensive Meta insights for a profile.
-
-        Args:
-            profile_id: Profile/Page ID
-            platform: Platform type ("instagram" or "facebook")
-            period: Time period for insights
+        List all cached profiles from Bang API.
 
         Returns:
-            Dictionary containing comprehensive insights
-
-        Raises:
-            httpx.HTTPError: If API request fails
-        """
-        if platform.lower() == "instagram":
-            return await self.get_instagram_metrics(profile_id, period=period)
-        elif platform.lower() == "facebook":
-            return await self.get_facebook_metrics(profile_id, period=period)
-        else:
-            raise ValueError(f"Unsupported platform: {platform}")
-
-    async def get_available_metrics(self, platform: str = "instagram") -> List[str]:
-        """
-        Get list of available metrics for a platform.
-
-        Args:
-            platform: Platform type ("instagram" or "facebook")
-
-        Returns:
-            List of available metric names
+            List of profile dictionaries
 
         Raises:
             httpx.HTTPError: If API request fails
         """
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                url = f"{self.base_url}/{platform}/metrics/available"
+                url = f"{self.base_url}/profiles/"
 
-                logger.info(f"Fetching available metrics for {platform}")
+                logger.info("Fetching cached profiles")
 
                 response = await client.get(
                     url,
@@ -167,30 +156,153 @@ class BangAPIClient:
                 response.raise_for_status()
 
                 data = response.json()
+                logger.info(f"Successfully retrieved {len(data)} profiles")
 
-                # Assuming API returns {"metrics": ["metric1", "metric2", ...]}
-                return data.get("metrics", [])
+                return data
 
         except httpx.HTTPError as e:
-            logger.error(f"Bang API error fetching available metrics: {e}")
-            # Return common metrics as fallback
-            if platform == "instagram":
-                return [
-                    "followers_count",
-                    "engagement_rate",
-                    "impressions",
-                    "reach",
-                    "profile_views",
-                    "website_clicks"
-                ]
-            else:
-                return [
-                    "page_fans",
-                    "page_engagement",
-                    "page_impressions",
-                    "page_reach",
-                    "post_engagement"
-                ]
+            logger.error(f"Bang API error fetching profiles: {e}")
+            raise
+
+    async def get_profile(
+        self,
+        profile_id: str,
+        include_insights: bool = False
+    ) -> Dict[str, Any]:
+        """
+        Get profile details from Bang API.
+
+        Args:
+            profile_id: Profile ID to retrieve
+            include_insights: Whether to include insights in the response
+
+        Returns:
+            Dictionary containing profile details
+
+        Raises:
+            httpx.HTTPError: If API request fails
+        """
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                url = f"{self.base_url}/profiles/{profile_id}"
+
+                params = {}
+                if include_insights:
+                    params["include_insights"] = "true"
+
+                logger.info(f"Fetching profile: {profile_id}")
+
+                response = await client.get(
+                    url,
+                    headers=self.headers,
+                    params=params
+                )
+                response.raise_for_status()
+
+                data = response.json()
+                logger.info(f"Successfully retrieved profile {profile_id}")
+
+                return data
+
+        except httpx.HTTPError as e:
+            logger.error(f"Bang API error fetching profile: {e}")
+            raise
+
+    async def get_instagram_feed(
+        self,
+        profile_id: Optional[str] = None,
+        date_range: Optional[str] = None,
+        limit: int = 50
+    ) -> List[Dict[str, Any]]:
+        """
+        Get Instagram feed posts from Bang API.
+
+        Args:
+            profile_id: Optional profile ID filter
+            date_range: Optional date range filter
+            limit: Maximum number of posts to return
+
+        Returns:
+            List of Instagram feed posts
+
+        Raises:
+            httpx.HTTPError: If API request fails
+        """
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                url = f"{self.base_url}/instagram/feed"
+
+                params = {"limit": limit}
+                if profile_id:
+                    params["profile_id"] = profile_id
+                if date_range:
+                    params["date_range"] = date_range
+
+                logger.info("Fetching Instagram feed")
+
+                response = await client.get(
+                    url,
+                    headers=self.headers,
+                    params=params
+                )
+                response.raise_for_status()
+
+                data = response.json()
+                logger.info(f"Successfully retrieved {len(data)} Instagram posts")
+
+                return data
+
+        except httpx.HTTPError as e:
+            logger.error(f"Bang API error fetching Instagram feed: {e}")
+            raise
+
+    async def get_facebook_feed(
+        self,
+        profile_id: Optional[str] = None,
+        date_range: Optional[str] = None,
+        limit: int = 50
+    ) -> List[Dict[str, Any]]:
+        """
+        Get Facebook feed posts from Bang API.
+
+        Args:
+            profile_id: Optional profile ID filter
+            date_range: Optional date range filter
+            limit: Maximum number of posts to return
+
+        Returns:
+            List of Facebook feed posts
+
+        Raises:
+            httpx.HTTPError: If API request fails
+        """
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                url = f"{self.base_url}/facebook/feed"
+
+                params = {"limit": limit}
+                if profile_id:
+                    params["profile_id"] = profile_id
+                if date_range:
+                    params["date_range"] = date_range
+
+                logger.info("Fetching Facebook feed")
+
+                response = await client.get(
+                    url,
+                    headers=self.headers,
+                    params=params
+                )
+                response.raise_for_status()
+
+                data = response.json()
+                logger.info(f"Successfully retrieved {len(data)} Facebook posts")
+
+                return data
+
+        except httpx.HTTPError as e:
+            logger.error(f"Bang API error fetching Facebook feed: {e}")
+            raise
 
     async def health_check(self) -> bool:
         """
@@ -201,8 +313,8 @@ class BangAPIClient:
         """
         try:
             async with httpx.AsyncClient(timeout=10) as client:
-                # Try a simple endpoint - adjust based on actual API
-                url = f"{self.base_url}/health"
+                # Use profiles endpoint as health check
+                url = f"{self.base_url}/profiles/"
 
                 response = await client.get(
                     url,
