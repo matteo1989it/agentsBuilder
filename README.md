@@ -68,7 +68,31 @@ Backend runs at http://localhost:8000
 
 API documentation: http://localhost:8000/docs
 
-### 4. Setup LogTo
+### 4. Test the Chat (Optional but Recommended!)
+
+A minimal test UI is included for testing the WebSocket chat:
+
+```bash
+# Quick setup with automated script
+cd test-ui
+./setup-test-agent.sh
+# Follow prompts to create a test agent
+
+# Then open the chat UI
+open chat.html  # macOS
+# Or just open test-ui/chat.html in your browser
+```
+
+The test UI provides:
+- 🎨 Beautiful standalone chat interface
+- 🔄 Real-time streaming responses
+- 🔧 Easy configuration (paste JWT & Agent ID)
+- 🐛 Debug friendly with status indicators
+- 📝 Runtime context testing
+
+See [test-ui/README.md](test-ui/README.md) for detailed instructions.
+
+### 5. Setup LogTo
 
 **Option A: Cloud** (Recommended)
 1. Sign up at https://cloud.logto.io
@@ -100,21 +124,25 @@ agentsBuilder/
 │   │   ├── auth/           # Authentication
 │   │   ├── models/         # Data models
 │   │   ├── utils/          # Utilities
-│   │   ├── agents/         # LangGraph runtime
-│   │   ├── variables/      # Variable system
+│   │   ├── agents/         # LangGraph runtime ✨
+│   │   ├── variables/      # Variable system ✨
 │   │   ├── rag/            # RAG pipeline
 │   │   └── mcp/            # MCP client
 │   └── tests/
-├── frontend/                # Next.js frontend (coming soon)
-├── mcp-servers/             # MCP server implementations (coming soon)
-├── sdk/                     # Client SDKs (coming soon)
+├── test-ui/                 # Test chat interface ✨
+│   ├── chat.html           # Standalone chat UI
+│   ├── setup-test-agent.sh # Setup helper script
+│   └── README.md           # Test UI documentation
+├── frontend/                # Next.js frontend (Week 7-8)
+├── mcp-servers/             # MCP server implementations (Week 5-6)
+├── sdk/                     # Client SDKs (Week 15-18)
 ├── docker-compose.dev.yml   # Development databases
 └── CLAUDE.md                # Detailed project specification
 ```
 
 ## Development Status
 
-### ✅ Completed (Week 1-2)
+### ✅ Completed (Week 1-2: Core Infrastructure)
 
 - [x] Project structure setup
 - [x] Docker environment (MongoDB, ElasticSearch, Qdrant, Ollama)
@@ -126,20 +154,33 @@ agentsBuilder/
 - [x] Agent CRUD endpoints
 - [x] Health check endpoints
 
-### 🚧 In Progress (Week 3-4)
+### ✅ Completed (Week 3-4: Agent Runtime & Variables)
 
-- [ ] Variable service (6-scope resolution)
-- [ ] Variable interpolation engine
-- [ ] LangGraph agent runtime
-- [ ] OpenAI integration
-- [ ] WebSocket chat endpoint
-- [ ] Streaming responses
+- [x] Variable system (6-scope resolution)
+- [x] Variable interpolation engine (Jinja2)
+- [x] System variables (dates, IDs, etc.)
+- [x] Variable API endpoints
+- [x] LangGraph agent runtime
+- [x] OpenAI integration with streaming
+- [x] Anthropic integration
+- [x] Ollama integration
+- [x] WebSocket chat endpoint
+- [x] Real-time streaming responses
+- [x] Conversation persistence
+- [x] Test chat UI
+
+### 🎯 Next (Week 5-6: MCP Servers)
+
+- [ ] MCP server template
+- [ ] Social analytics tools (Instagram insights)
+- [ ] Integration with existing FastAPI service
+- [ ] User profile mapping (role → Instagram profile)
+- [ ] Agent with MCP tool execution
 
 ### 📅 Upcoming
 
-- Week 5-6: Social Analytics MCP server
 - Week 7-8: Management UI (Next.js)
-- Week 9-14: RAG, multi-agent workflows, session variables
+- Week 9-14: RAG, multi-agent workflows
 - Week 15-18: SDK, rate limiting, production deployment
 
 See [CLAUDE.md](./CLAUDE.md) for complete roadmap.
@@ -148,6 +189,7 @@ See [CLAUDE.md](./CLAUDE.md) for complete roadmap.
 
 - **[CLAUDE.md](./CLAUDE.md)**: Complete project specification and architecture
 - **[Backend README](./backend/README.md)**: Backend setup and API documentation
+- **[Test UI README](./test-ui/README.md)**: Chat UI testing guide
 - **[.env.example](./backend/.env.example)**: Environment configuration reference
 
 ## Technology Stack

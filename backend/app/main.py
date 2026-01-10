@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from app.config import settings
 from app.utils.logging import setup_logging
 from app.utils.database import connect_to_databases, close_database_connections
-from app.api.routes import users, agents
+from app.api.routes import users, agents, variables, chat
 
 # Setup logging
 setup_logging()
@@ -84,6 +84,8 @@ async def global_exception_handler(request, exc):
 # Include routers
 app.include_router(users.router)
 app.include_router(agents.router)
+app.include_router(variables.router)
+app.include_router(chat.router)
 
 
 # Health check endpoints

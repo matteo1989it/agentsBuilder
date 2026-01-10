@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Agent Platform - Test Chat UI</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .container {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.1);
+            width: 100%;
+            max-width: 800px;
+            overflow: hidden;
+        }
+
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 20px 30px;
+            text-align: center;
+        }
+
+        .header h1 {
+            font-size: 24px;
+            margin-bottom: 5px;
+        }
+
+        .header p {
+            font-size: 14px;
+            opacity: 0.9;
+        }
+
+        .config-section {
+            padding: 20px 30px;
+            background: #f8f9fa;
+            border-bottom: 1px solid #e9ecef;
+        }
+
+        .config-section h2 {
+            font-size: 16px;
+            margin-bottom: 15px;
+            color: #333;
+        }
+
+        .form-group {
+            margin-bottom: 15px;
+        }
+
+        .form-group label {
+            display: block;
+            font-size: 13px;
+            font-weight: 600;
+            color: #555;
+            margin-bottom: 5px;
+        }
+
+        .form-group input,
+        .form-group textarea {
+            width: 100%;
+            padding: 10px 12px;
+            border: 2px solid #e9ecef;
+            border-radius: 6px;
+            font-size: 14px;
+            font-family: 'Courier New', monospace;
+            transition: border-color 0.2s;
+        }
+
+        .form-group input:focus,
+        .form-group textarea:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .form-group textarea {
+            resize: vertical;
+            min-height: 60px;
+            font-size: 12px;
+        }
+
+        .status-bar {
+            padding: 12px 30px;
+            background: #fff;
+            border-bottom: 1px solid #e9ecef;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .status-indicator {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .status-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: #dc3545;
+        }
+
+        .status-dot.connected {
+            background: #28a745;
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        .conversation-info {
+            font-size: 12px;
+            color: #666;
+        }
+
+        .chat-container {
+            height: 400px;
+            overflow-y: auto;
+            padding: 20px 30px;
+            background: #fff;
+        }
+
+        .message {
+            margin-bottom: 15px;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .message.user {
+            align-items: flex-end;
+        }
+
+        .message.assistant {
+            align-items: flex-start;
+        }
+
+        .message-label {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            color: #999;
+            margin-bottom: 5px;
+        }
+
+        .message-content {
+            max-width: 70%;
+            padding: 12px 16px;
+            border-radius: 12px;
+            font-size: 14px;
+            line-height: 1.5;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+        }
+
+        .message.user .message-content {
+            background: #667eea;
+            color: white;
+            border-bottom-right-radius: 4px;
+        }
+
+        .message.assistant .message-content {
+            background: #f1f3f5;
+            color: #333;
+            border-bottom-left-radius: 4px;
+        }
+
+        .message.system {
+            align-items: center;
+        }
+
+        .message.system .message-content {
+            background: #fff3cd;
+            color: #856404;
+            border: 1px solid #ffeeba;
+            font-size: 12px;
+            max-width: 90%;
+        }
+
+        .message.error .message-content {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+
+        .input-section {
+            padding: 20px 30px;
+            background: #f8f9fa;
+            border-top: 1px solid #e9ecef;
+        }
+
+        .input-container {
+            display: flex;
+            gap: 10px;
+        }
+
+        .input-container textarea {
+            flex: 1;
+            padding: 12px 16px;
+            border: 2px solid #e9ecef;
+            border-radius: 8px;
+            font-size: 14px;
+            font-family: inherit;
+            resize: none;
+            min-height: 50px;
+            max-height: 150px;
+        }
+
+        .input-container textarea:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .btn {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn-primary:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .btn-connect {
+            width: 100%;
+            margin-top: 10px;
+        }
+
+        .typing-indicator {
+            display: none;
+            padding: 12px 16px;
+            background: #f1f3f5;
+            border-radius: 12px;
+            max-width: 70px;
+            margin-bottom: 15px;
+        }
+
+        .typing-indicator.active {
+            display: block;
+        }
+
+        .typing-indicator span {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #999;
+            margin: 0 2px;
+            animation: typing 1.4s infinite;
+        }
+
+        .typing-indicator span:nth-child(2) {
+            animation-delay: 0.2s;
+        }
+
+        .typing-indicator span:nth-child(3) {
+            animation-delay: 0.4s;
+        }
+
+        @keyframes typing {
+            0%, 60%, 100% { transform: translateY(0); opacity: 0.7; }
+            30% { transform: translateY(-10px); opacity: 1; }
+        }
+
+        .helper-text {
+            font-size: 12px;
+            color: #666;
+            margin-top: 5px;
+        }
+
+        .clear-btn {
+            background: #6c757d;
+            color: white;
+            font-size: 12px;
+            padding: 8px 16px;
+        }
+
+        .clear-btn:hover {
+            background: #5a6268;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🤖 AI Agent Platform</h1>
+            <p>WebSocket Chat Test Interface</p>
+        </div>
+
+        <div class="config-section" id="configSection">
+            <h2>⚙️ Configuration</h2>
+
+            <div class="form-group">
+                <label for="apiUrl">API URL</label>
+                <input type="text" id="apiUrl" value="ws://localhost:8000" placeholder="ws://localhost:8000">
+                <div class="helper-text">WebSocket base URL (e.g., ws://localhost:8000)</div>
+            </div>
+
+            <div class="form-group">
+                <label for="jwtToken">JWT Token *</label>
+                <textarea id="jwtToken" placeholder="Paste your JWT token here from LogTo..."></textarea>
+                <div class="helper-text">Get this from LogTo after login</div>
+            </div>
+
+            <div class="form-group">
+                <label for="agentId">Agent ID *</label>
+                <input type="text" id="agentId" placeholder="507f1f77bcf86cd799439011">
+                <div class="helper-text">MongoDB ObjectId of the agent</div>
+            </div>
+
+            <div class="form-group">
+                <label for="runtimeContext">Runtime Context (JSON - Optional)</label>
+                <textarea id="runtimeContext" placeholder='{"selected_metric": "engagement"}'>{}</textarea>
+                <div class="helper-text">Additional context variables for this session</div>
+            </div>
+
+            <button class="btn btn-primary btn-connect" id="connectBtn">Connect to Agent</button>
+        </div>
+
+        <div class="status-bar">
+            <div class="status-indicator">
+                <div class="status-dot" id="statusDot"></div>
+                <span id="statusText">Disconnected</span>
+            </div>
+            <div class="conversation-info" id="conversationInfo">
+                No active conversation
+            </div>
+        </div>
+
+        <div class="chat-container" id="chatContainer">
+            <div class="message system">
+                <div class="message-content">
+                    👋 Welcome! Configure your connection above and click "Connect to Agent" to start chatting.
+                </div>
+            </div>
+        </div>
+
+        <div class="typing-indicator" id="typingIndicator">
+            <span></span><span></span><span></span>
+        </div>
+
+        <div class="input-section">
+            <div class="input-container">
+                <textarea
+                    id="messageInput"
+                    placeholder="Type your message here..."
+                    disabled
+                ></textarea>
+                <button class="btn btn-primary" id="sendBtn" disabled>Send</button>
+            </div>
+            <button class="btn clear-btn" id="clearBtn" style="margin-top: 10px; width: 100%;">Clear Chat History</button>
+        </div>
+    </div>
+
+    <script>
+        let ws = null;
+        let conversationId = null;
+        let currentAssistantMessage = null;
+
+        const elements = {
+            apiUrl: document.getElementById('apiUrl'),
+            jwtToken: document.getElementById('jwtToken'),
+            agentId: document.getElementById('agentId'),
+            runtimeContext: document.getElementById('runtimeContext'),
+            connectBtn: document.getElementById('connectBtn'),
+            statusDot: document.getElementById('statusDot'),
+            statusText: document.getElementById('statusText'),
+            conversationInfo: document.getElementById('conversationInfo'),
+            chatContainer: document.getElementById('chatContainer'),
+            messageInput: document.getElementById('messageInput'),
+            sendBtn: document.getElementById('sendBtn'),
+            clearBtn: document.getElementById('clearBtn'),
+            typingIndicator: document.getElementById('typingIndicator'),
+            configSection: document.getElementById('configSection')
+        };
+
+        // Connect to WebSocket
+        elements.connectBtn.addEventListener('click', () => {
+            const apiUrl = elements.apiUrl.value.trim();
+            const token = elements.jwtToken.value.trim();
+            const agentId = elements.agentId.value.trim();
+
+            if (!token || !agentId) {
+                addSystemMessage('❌ Please provide both JWT token and Agent ID', 'error');
+                return;
+            }
+
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.close();
+            }
+
+            const wsUrl = `${apiUrl}/ws/chat/${agentId}?token=${encodeURIComponent(token)}`;
+
+            addSystemMessage(`🔌 Connecting to ${apiUrl}...`);
+            updateStatus('connecting', 'Connecting...');
+
+            ws = new WebSocket(wsUrl);
+
+            ws.onopen = () => {
+                addSystemMessage('✅ Connected to agent successfully!');
+                updateStatus('connected', 'Connected');
+                elements.messageInput.disabled = false;
+                elements.sendBtn.disabled = false;
+                elements.connectBtn.textContent = 'Reconnect';
+                elements.configSection.style.display = 'none';
+            };
+
+            ws.onmessage = (event) => {
+                const data = JSON.parse(event.data);
+                handleWebSocketMessage(data);
+            };
+
+            ws.onerror = (error) => {
+                addSystemMessage('❌ WebSocket error occurred', 'error');
+                console.error('WebSocket error:', error);
+            };
+
+            ws.onclose = (event) => {
+                addSystemMessage(`🔌 Disconnected (Code: ${event.code})`);
+                updateStatus('disconnected', 'Disconnected');
+                elements.messageInput.disabled = true;
+                elements.sendBtn.disabled = true;
+                elements.connectBtn.textContent = 'Reconnect';
+                elements.configSection.style.display = 'block';
+            };
+        });
+
+        // Send message
+        function sendMessage() {
+            const message = elements.messageInput.value.trim();
+            if (!message || !ws || ws.readyState !== WebSocket.OPEN) return;
+
+            let runtimeContext = {};
+            try {
+                const contextValue = elements.runtimeContext.value.trim();
+                if (contextValue) {
+                    runtimeContext = JSON.parse(contextValue);
+                }
+            } catch (e) {
+                addSystemMessage('⚠️ Invalid runtime context JSON, using empty object', 'error');
+            }
+
+            const payload = {
+                message: message,
+                conversation_id: conversationId,
+                runtime_context: runtimeContext
+            };
+
+            ws.send(JSON.stringify(payload));
+            addUserMessage(message);
+            elements.messageInput.value = '';
+            elements.messageInput.style.height = 'auto';
+        }
+
+        elements.sendBtn.addEventListener('click', sendMessage);
+        elements.messageInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        // Auto-resize textarea
+        elements.messageInput.addEventListener('input', function() {
+            this.style.height = 'auto';
+            this.style.height = Math.min(this.scrollHeight, 150) + 'px';
+        });
+
+        // Handle WebSocket messages
+        function handleWebSocketMessage(data) {
+            switch (data.type) {
+                case 'conversation_started':
+                    conversationId = data.conversation_id;
+                    elements.conversationInfo.textContent = `Conversation: ${conversationId.substring(0, 8)}...`;
+                    elements.typingIndicator.classList.add('active');
+                    break;
+
+                case 'chunk':
+                    if (!currentAssistantMessage) {
+                        currentAssistantMessage = createAssistantMessage();
+                    }
+                    currentAssistantMessage.textContent += data.content;
+                    scrollToBottom();
+                    break;
+
+                case 'complete':
+                    elements.typingIndicator.classList.remove('active');
+                    currentAssistantMessage = null;
+                    break;
+
+                case 'error':
+                    elements.typingIndicator.classList.remove('active');
+                    addSystemMessage(`❌ Error: ${data.message}`, 'error');
+                    currentAssistantMessage = null;
+                    break;
+
+                default:
+                    console.log('Unknown message type:', data);
+            }
+        }
+
+        // UI helper functions
+        function addUserMessage(text) {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = 'message user';
+            messageDiv.innerHTML = `
+                <div class="message-label">You</div>
+                <div class="message-content">${escapeHtml(text)}</div>
+            `;
+            elements.chatContainer.appendChild(messageDiv);
+            scrollToBottom();
+        }
+
+        function createAssistantMessage() {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = 'message assistant';
+            messageDiv.innerHTML = `
+                <div class="message-label">Assistant</div>
+                <div class="message-content"></div>
+            `;
+            elements.chatContainer.appendChild(messageDiv);
+            scrollToBottom();
+            return messageDiv.querySelector('.message-content');
+        }
+
+        function addSystemMessage(text, type = 'system') {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${type}`;
+            messageDiv.innerHTML = `
+                <div class="message-content">${escapeHtml(text)}</div>
+            `;
+            elements.chatContainer.appendChild(messageDiv);
+            scrollToBottom();
+        }
+
+        function updateStatus(state, text) {
+            elements.statusText.textContent = text;
+            if (state === 'connected') {
+                elements.statusDot.classList.add('connected');
+            } else {
+                elements.statusDot.classList.remove('connected');
+            }
+        }
+
+        function scrollToBottom() {
+            elements.chatContainer.scrollTop = elements.chatContainer.scrollHeight;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // Clear chat
+        elements.clearBtn.addEventListener('click', () => {
+            elements.chatContainer.innerHTML = `
+                <div class="message system">
+                    <div class="message-content">
+                        🧹 Chat history cleared
+                    </div>
+                </div>
+            `;
+            conversationId = null;
+            currentAssistantMessage = null;
+            elements.conversationInfo.textContent = 'No active conversation';
+        });
+
+        // Toggle config section
+        elements.statusText.addEventListener('click', () => {
+            if (elements.configSection.style.display === 'none') {
+                elements.configSection.style.display = 'block';
+            } else {
+                elements.configSection.style.display = 'none';
+            }
+        });
+    </script>
+</body>
+</html>

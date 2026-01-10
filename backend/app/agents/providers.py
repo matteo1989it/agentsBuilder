@@ -1,0 +1,250 @@
+"""
+Model provider implementations.
+
+Supports multiple LLM providers:
+- OpenAI (GPT-4, GPT-4-turbo)
+- Anthropic (Claude 3.5 Sonnet, Claude 3 Opus)
+- Ollama (local models)
+
+All providers support streaming for real-time token generation.
+"""
+import logging
+from typing import AsyncIterator, Dict, Any, Optional
+from langchain_openai import ChatOpenAI
+from langchain_anthropic import ChatAnthropic
+from langchain_community.chat_models import ChatOllama
+from langchain_core.language_models.chat_models import BaseChatModel
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+def get_model_provider(
+    provider: str,
+    model: str,
+    temperature: float = 0.7,
+    max_tokens: Optional[int] = None,
+    streaming: bool = True
+) -> BaseChatModel:
+    """
+    Get LLM model provider instance.
+
+    Args:
+        provider: Provider name ("openai", "anthropic", "ollama")
+        model: Model name (e.g., "gpt-4", "claude-3-opus", "llama2")
+        temperature: Sampling temperature (0.0 to 2.0)
+        max_tokens: Maximum tokens to generate
+        streaming: Enable streaming mode
+
+    Returns:
+        LangChain chat model instance
+
+    Raises:
+        ValueError: If provider is not supported
+
+    Examples:
+        >>> model = get_model_provider("openai", "gpt-4-turbo-preview", temperature=0.7)
+        >>> model = get_model_provider("anthropic", "claude-3-sonnet-20240229")
+        >>> model = get_model_provider("ollama", "llama2")
+    """
+    logger.info(f"Initializing {provider} provider with model: {model}")
+
+    if provider == "openai":
+        return _get_openai_model(model, temperature, max_tokens, streaming)
+    elif provider == "anthropic":
+        return _get_anthropic_model(model, temperature, max_tokens, streaming)
+    elif provider == "ollama":
+        return _get_ollama_model(model, temperature, max_tokens, streaming)
+    else:
+        raise ValueError(
+            f"Unsupported provider: {provider}. "
+            f"Supported: openai, anthropic, ollama"
+        )
+
+
+def _get_openai_model(
+    model: str,
+    temperature: float,
+    max_tokens: Optional[int],
+    streaming: bool
+) -> ChatOpenAI:
+    """
+    Get OpenAI model instance.
+
+    Args:
+        model: Model name (e.g., "gpt-4", "gpt-4-turbo-preview", "gpt-3.5-turbo")
+        temperature: Sampling temperature
+        max_tokens: Maximum tokens to generate
+        streaming: Enable streaming
+
+    Returns:
+        ChatOpenAI instance
+    """
+    kwargs = {
+        "model": model,
+        "temperature": temperature,
+        "streaming": streaming,
+        "api_key": settings.OPENAI_API_KEY,
+    }
+
+    if max_tokens:
+        kwargs["max_tokens"] = max_tokens
+
+    return ChatOpenAI(**kwargs)
+
+
+def _get_anthropic_model(
+    model: str,
+    temperature: float,
+    max_tokens: Optional[int],
+    streaming: bool
+) -> ChatAnthropic:
+    """
+    Get Anthropic model instance.
+
+    Args:
+        model: Model name (e.g., "claude-3-opus-20240229", "claude-3-sonnet-20240229")
+        temperature: Sampling temperature
+        max_tokens: Maximum tokens to generate
+        streaming: Enable streaming
+
+    Returns:
+        ChatAnthropic instance
+    """
+    kwargs = {
+        "model": model,
+        "temperature": temperature,
+        "streaming": streaming,
+        "anthropic_api_key": settings.ANTHROPIC_API_KEY,
+    }
+
+    if max_tokens:
+        kwargs["max_tokens"] = max_tokens
+    else:
+        # Anthropic requires max_tokens
+        kwargs["max_tokens"] = 4096
+
+    return ChatAnthropic(**kwargs)
+
+
+def _get_ollama_model(
+    model: str,
+    temperature: float,
+    max_tokens: Optional[int],
+    streaming: bool
+) -> ChatOllama:
+    """
+    Get Ollama model instance.
+
+    Args:
+        model: Model name (e.g., "llama2", "mistral", "codellama")
+        temperature: Sampling temperature
+        max_tokens: Maximum tokens to generate
+        streaming: Enable streaming
+
+    Returns:
+        ChatOllama instance
+    """
+    kwargs = {
+        "model": model,
+        "temperature": temperature,
+        "base_url": settings.OLLAMA_BASE_URL,
+    }
+
+    if max_tokens:
+        kwargs["num_predict"] = max_tokens
+
+    return ChatOllama(**kwargs)
+
+
+async def stream_chat_response(
+    model: BaseChatModel,
+    messages: list[Dict[str, str]]
+) -> AsyncIterator[str]:
+    """
+    Stream chat response from model.
+
+    Args:
+        model: LangChain chat model
+        messages: List of chat messages with 'role' and 'content'
+
+    Yields:
+        Token strings as they're generated
+
+    Example:
+        >>> model = get_model_provider("openai", "gpt-4")
+        >>> messages = [{"role": "user", "content": "Hello!"}]
+        >>> async for token in stream_chat_response(model, messages):
+        ...     print(token, end="", flush=True)
+    """
+    # Convert messages to LangChain format
+    from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
+
+    lc_messages = []
+    for msg in messages:
+        role = msg["role"]
+        content = msg["content"]
+
+        if role == "system":
+            lc_messages.append(SystemMessage(content=content))
+        elif role == "user":
+            lc_messages.append(HumanMessage(content=content))
+        elif role == "assistant":
+            lc_messages.append(AIMessage(content=content))
+        else:
+            logger.warning(f"Unknown message role: {role}")
+
+    # Stream response
+    try:
+        async for chunk in model.astream(lc_messages):
+            if hasattr(chunk, "content"):
+                yield chunk.content
+            else:
+                yield str(chunk)
+    except Exception as e:
+        logger.error(f"Error streaming response: {e}")
+        raise
+
+
+async def get_chat_response(
+    model: BaseChatModel,
+    messages: list[Dict[str, str]]
+) -> str:
+    """
+    Get complete chat response from model (non-streaming).
+
+    Args:
+        model: LangChain chat model
+        messages: List of chat messages
+
+    Returns:
+        Complete response string
+
+    Example:
+        >>> model = get_model_provider("openai", "gpt-4")
+        >>> messages = [{"role": "user", "content": "Hello!"}]
+        >>> response = await get_chat_response(model, messages)
+    """
+    # Convert messages
+    from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
+
+    lc_messages = []
+    for msg in messages:
+        role = msg["role"]
+        content = msg["content"]
+
+        if role == "system":
+            lc_messages.append(SystemMessage(content=content))
+        elif role == "user":
+            lc_messages.append(HumanMessage(content=content))
+        elif role == "assistant":
+            lc_messages.append(AIMessage(content=content))
+
+    # Get response
+    try:
+        response = await model.ainvoke(lc_messages)
+        return response.content
+    except Exception as e:
+        logger.error(f"Error getting response: {e}")
+        raise
