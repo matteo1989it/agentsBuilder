@@ -1,0 +1,339 @@
+"""
+WebSocket chat endpoint.
+
+Real-time chat with agents via WebSocket with:
+- Token-by-token streaming
+- Conversation persistence
+- Variable interpolation
+- Multi-model support
+
+WebSocket Protocol:
+
+Client → Server:
+{
+    "message": "User message",
+    "conversation_id": "conv_123" or null for new conversation,
+    "runtime_context": {"key": "value"} (optional)
+}
+
+Server → Client:
+{
+    "type": "conversation_started",
+    "conversation_id": "conv_123"
+}
+{
+    "type": "chunk",
+    "content": "token",
+    "conversation_id": "conv_123"
+}
+{
+    "type": "complete",
+    "conversation_id": "conv_123",
+    "total_tokens": "..."  (optional)
+}
+{
+    "type": "error",
+    "message": "Error description"
+}
+"""
+import logging
+import json
+from typing import Optional, Dict, Any
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, status, Query
+from motor.motor_asyncio import AsyncIOMotorDatabase
+from bson import ObjectId
+
+from app.agents.runtime import AgentRuntime
+from app.utils.websocket import ws_manager
+from app.utils.database import get_mongodb
+from app.auth.jwt_verification import verify_token
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["chat"])
+
+
+async def verify_websocket_token(token: str) -> Dict[str, Any]:
+    """
+    Verify JWT token for WebSocket connection.
+
+    Args:
+        token: JWT token from query parameter
+
+    Returns:
+        Token payload
+
+    Raises:
+        HTTPException: If token invalid
+    """
+    from app.auth.jwt_verification import get_jwks
+    from jose import jwt, JWTError
+
+    try:
+        # Get JWKS
+        jwks = await get_jwks()
+
+        # Decode header
+        unverified_header = jwt.get_unverified_header(token)
+        kid = unverified_header.get("kid")
+
+        if not kid:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token"
+            )
+
+        # Find key
+        key = None
+        for jwk in jwks.get("keys", []):
+            if jwk.get("kid") == kid:
+                key = jwk
+                break
+
+        if not key:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token"
+            )
+
+        # Verify and decode
+        payload = jwt.decode(
+            token,
+            key,
+            algorithms=["RS256"],
+            options={
+                "verify_signature": True,
+                "verify_exp": True,
+                "verify_iat": True,
+            }
+        )
+
+        return payload
+
+    except JWTError as e:
+        logger.warning(f"WebSocket JWT verification failed: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token"
+        )
+
+
+async def get_websocket_user(
+    token_payload: Dict[str, Any],
+    db: AsyncIOMotorDatabase
+) -> Dict[str, Any]:
+    """
+    Get user from token for WebSocket.
+
+    Args:
+        token_payload: Decoded JWT payload
+        db: MongoDB database
+
+    Returns:
+        User document
+
+    Raises:
+        HTTPException: If user not found
+    """
+    logto_user_id = token_payload.get("sub")
+
+    user = await db.users.find_one({"logto_user_id": logto_user_id})
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found"
+        )
+
+    # Convert ObjectId to string
+    user["_id"] = str(user["_id"])
+    user["org_id"] = str(user["org_id"])
+
+    return user
+
+
+@router.websocket("/ws/chat/{agent_id}")
+async def chat_websocket(
+    websocket: WebSocket,
+    agent_id: str,
+    token: str = Query(..., description="JWT token for authentication"),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    WebSocket endpoint for real-time chat with an agent.
+
+    Args:
+        websocket: WebSocket connection
+        agent_id: Agent ID to chat with
+        token: JWT authentication token (query parameter)
+        db: MongoDB database
+
+    WebSocket Flow:
+    1. Client connects with token
+    2. Server verifies authentication
+    3. Client sends message
+    4. Server streams response tokens
+    5. Server sends completion message
+    6. Repeat from step 3 or close connection
+    """
+    # Verify authentication
+    try:
+        token_payload = await verify_websocket_token(token)
+        current_user = await get_websocket_user(token_payload, db)
+    except HTTPException as e:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason=e.detail)
+        return
+
+    user_id = current_user["_id"]
+
+    # Verify agent access
+    try:
+        agent = await db.agents.find_one({"_id": ObjectId(agent_id)})
+        if not agent:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Agent not found")
+            return
+
+        # Check access
+        if current_user["role"] != "admin":
+            if agent_id not in current_user.get("agent_access", []):
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Access denied")
+                return
+
+        # Check org
+        if str(agent["org_id"]) != current_user["org_id"]:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Access denied")
+            return
+
+    except Exception as e:
+        logger.error(f"Error verifying agent access: {e}")
+        await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Server error")
+        return
+
+    # Accept connection
+    await ws_manager.connect(websocket, user_id)
+
+    # Initialize runtime
+    runtime = AgentRuntime(db)
+
+    try:
+        while True:
+            # Receive message from client
+            data = await websocket.receive_text()
+
+            try:
+                message_data = json.loads(data)
+            except json.JSONDecodeError:
+                await ws_manager.send_personal_message(
+                    {"type": "error", "message": "Invalid JSON"},
+                    websocket
+                )
+                continue
+
+            user_message = message_data.get("message")
+            conversation_id = message_data.get("conversation_id")
+            runtime_context = message_data.get("runtime_context", {})
+
+            if not user_message:
+                await ws_manager.send_personal_message(
+                    {"type": "error", "message": "Message is required"},
+                    websocket
+                )
+                continue
+
+            logger.info(f"Received message from user {user_id} for agent {agent_id}")
+
+            try:
+                # Create or get conversation
+                conversation_id = await runtime.create_or_get_conversation(
+                    user_id=user_id,
+                    agent_id=agent_id,
+                    conversation_id=conversation_id
+                )
+
+                # Send conversation_started event
+                await ws_manager.send_personal_message(
+                    {
+                        "type": "conversation_started",
+                        "conversation_id": conversation_id
+                    },
+                    websocket
+                )
+
+                # Get conversation history
+                history = await runtime.get_conversation_history(conversation_id)
+
+                # Add user message to conversation
+                await runtime.add_message_to_conversation(
+                    conversation_id=conversation_id,
+                    role="user",
+                    content=user_message
+                )
+
+                # Execute agent and stream response
+                response_tokens = []
+
+                async for token in await runtime.execute_agent(
+                    agent_id=agent_id,
+                    user_id=user_id,
+                    user_message=user_message,
+                    conversation_id=conversation_id,
+                    conversation_history=history,
+                    runtime_context=runtime_context,
+                    streaming=True
+                ):
+                    # Send token to client
+                    await ws_manager.send_personal_message(
+                        {
+                            "type": "chunk",
+                            "content": token,
+                            "conversation_id": conversation_id
+                        },
+                        websocket
+                    )
+
+                    # Collect tokens
+                    response_tokens.append(token)
+
+                # Full response
+                full_response = "".join(response_tokens)
+
+                # Add assistant message to conversation
+                await runtime.add_message_to_conversation(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=full_response
+                )
+
+                # Send completion event
+                await ws_manager.send_personal_message(
+                    {
+                        "type": "complete",
+                        "conversation_id": conversation_id
+                    },
+                    websocket
+                )
+
+                logger.info(f"Completed response for conversation {conversation_id}")
+
+            except ValueError as e:
+                # Expected errors (missing variables, etc.)
+                logger.warning(f"Chat error: {e}")
+                await ws_manager.send_personal_message(
+                    {"type": "error", "message": str(e)},
+                    websocket
+                )
+
+            except Exception as e:
+                # Unexpected errors
+                logger.error(f"Unexpected chat error: {e}", exc_info=True)
+                await ws_manager.send_personal_message(
+                    {"type": "error", "message": "An error occurred processing your message"},
+                    websocket
+                )
+
+    except WebSocketDisconnect:
+        logger.info(f"WebSocket disconnected for user {user_id}")
+        ws_manager.disconnect(websocket)
+
+    except Exception as e:
+        logger.error(f"WebSocket error: {e}", exc_info=True)
+        ws_manager.disconnect(websocket)
