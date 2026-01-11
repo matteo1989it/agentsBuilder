@@ -5,7 +5,7 @@ Endpoints for managing variables across different scopes:
 - GET/PUT /api/variables/organization - Organization variables (admin only)
 - GET/PUT /api/variables/agent/{id} - Agent variables (admin only)
 - GET/PUT /api/variables/user/me - User variables
-- GET /api/variables/preview - Preview template interpolation
+- GET/PUT/DELETE /api/variables/session/{conversation_id} - Session variables
 """
 import logging
 from typing import Dict, Any
@@ -219,6 +219,146 @@ async def update_my_variables(
     )
     return {"variables": variables}
 
+
+
+# Session Variables
+
+@router.get("/session/{conversation_id}")
+async def get_session_variables(
+    conversation_id: str,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    Get session variables for a conversation.
+
+    Session variables are temporary and expire after 24 hours (configurable).
+
+    Args:
+        conversation_id: Conversation ID
+        current_user: Authenticated user
+        db: MongoDB database
+
+    Returns:
+        Session variables
+
+    Raises:
+        HTTPException: If conversation not found or access denied
+    """
+    from bson import ObjectId
+
+    # Verify conversation exists and belongs to user
+    conversation = await db.conversations.find_one({"_id": ObjectId(conversation_id)})
+    if not conversation:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found"
+        )
+
+    if str(conversation["user_id"]) != current_user["_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied to this conversation"
+        )
+
+    service = VariableService(db)
+    variables = await service.get_variables(
+        VariableScope.SESSION,
+        conversation_id
+    )
+    return {"variables": variables}
+
+
+@router.put("/session/{conversation_id}")
+async def update_session_variables(
+    conversation_id: str,
+    update: VariablesUpdate,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    Update session variables for a conversation.
+
+    Session variables are temporary and expire after 24 hours.
+    Each update refreshes the expiration time.
+
+    Args:
+        conversation_id: Conversation ID
+        update: Variables update data
+        current_user: Authenticated user
+        db: MongoDB database
+
+    Returns:
+        Updated session variables
+
+    Raises:
+        HTTPException: If conversation not found or access denied
+    """
+    from bson import ObjectId
+
+    # Verify conversation exists and belongs to user
+    conversation = await db.conversations.find_one({"_id": ObjectId(conversation_id)})
+    if not conversation:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found"
+        )
+
+    if str(conversation["user_id"]) != current_user["_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied to this conversation"
+        )
+
+    service = VariableService(db)
+    variables = await service.update_variables(
+        VariableScope.SESSION,
+        conversation_id,
+        update.variables,
+        merge=update.merge
+    )
+    return {"variables": variables}
+
+
+@router.delete("/session/{conversation_id}")
+async def delete_session_variables(
+    conversation_id: str,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    Delete session variables for a conversation.
+
+    Note: Session variables automatically expire after 24 hours via MongoDB TTL.
+    This endpoint allows manual deletion before expiration.
+
+    Args:
+        conversation_id: Conversation ID
+        current_user: Authenticated user
+        db: MongoDB database
+
+    Raises:
+        HTTPException: If conversation not found or access denied
+    """
+    from bson import ObjectId
+
+    # Verify conversation exists and belongs to user
+    conversation = await db.conversations.find_one({"_id": ObjectId(conversation_id)})
+    if not conversation:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found"
+        )
+
+    if str(conversation["user_id"]) != current_user["_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied to this conversation"
+        )
+
+    service = VariableService(db)
+    await service.delete_session_variables(conversation_id)
+    return {"message": "Session variables deleted successfully"}
 
 # Template Preview
 
