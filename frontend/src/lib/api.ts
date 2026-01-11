@@ -1,0 +1,212 @@
+import {
+  Agent,
+  CreateAgentRequest,
+  UpdateAgentRequest,
+  User,
+  Conversation,
+  Document,
+  Variables,
+  ApiError,
+} from '@/types'
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
+
+class ApiClient {
+  private baseUrl: string
+  private token: string | null = null
+
+  constructor(baseUrl: string = API_URL) {
+    this.baseUrl = baseUrl
+  }
+
+  setToken(token: string) {
+    this.token = token
+  }
+
+  clearToken() {
+    this.token = null
+  }
+
+  private async request<T>(
+    endpoint: string,
+    options: RequestInit = {}
+  ): Promise<T> {
+    const url = `${this.baseUrl}${endpoint}`
+    const headers: HeadersInit = {
+      'Content-Type': 'application/json',
+      ...options.headers,
+    }
+
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`
+    }
+
+    const response = await fetch(url, {
+      ...options,
+      headers,
+    })
+
+    if (!response.ok) {
+      const error: ApiError = await response.json().catch(() => ({
+        detail: 'An error occurred',
+      }))
+      throw new Error(error.detail || `HTTP error! status: ${response.status}`)
+    }
+
+    // Handle empty responses (204 No Content)
+    if (response.status === 204) {
+      return null as T
+    }
+
+    return response.json()
+  }
+
+  // User endpoints
+  async syncUser(orgId: string): Promise<User> {
+    return this.request<User>('/api/users/sync', {
+      method: 'POST',
+      body: JSON.stringify({ org_id: orgId }),
+    })
+  }
+
+  async getCurrentUser(): Promise<User> {
+    return this.request<User>('/api/users/me')
+  }
+
+  // Agent endpoints
+  async getAgents(): Promise<Agent[]> {
+    return this.request<Agent[]>('/api/agents')
+  }
+
+  async getAgent(id: string): Promise<Agent> {
+    return this.request<Agent>(`/api/agents/${id}`)
+  }
+
+  async createAgent(data: CreateAgentRequest): Promise<Agent> {
+    return this.request<Agent>('/api/agents', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async updateAgent(id: string, data: UpdateAgentRequest): Promise<Agent> {
+    return this.request<Agent>(`/api/agents/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async deleteAgent(id: string): Promise<void> {
+    return this.request<void>(`/api/agents/${id}`, {
+      method: 'DELETE',
+    })
+  }
+
+  async previewAgentPrompt(
+    id: string,
+    context?: Record<string, any>
+  ): Promise<{ prompt: string }> {
+    return this.request<{ prompt: string }>(`/api/agents/${id}/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ context: context || {} }),
+    })
+  }
+
+  // Conversation endpoints
+  async getConversations(): Promise<Conversation[]> {
+    return this.request<Conversation[]>('/api/conversations')
+  }
+
+  async getConversation(id: string): Promise<Conversation> {
+    return this.request<Conversation>(`/api/conversations/${id}`)
+  }
+
+  async deleteConversation(id: string): Promise<void> {
+    return this.request<void>(`/api/conversations/${id}`, {
+      method: 'DELETE',
+    })
+  }
+
+  // Document endpoints
+  async getDocuments(): Promise<Document[]> {
+    return this.request<Document[]>('/api/documents')
+  }
+
+  async uploadDocument(agentId: string, file: File): Promise<Document> {
+    const formData = new FormData()
+    formData.append('file', file)
+    formData.append('agent_id', agentId)
+
+    const url = `${this.baseUrl}/api/documents`
+    const headers: HeadersInit = {}
+
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`
+    }
+
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: formData,
+    })
+
+    if (!response.ok) {
+      const error: ApiError = await response.json().catch(() => ({
+        detail: 'Upload failed',
+      }))
+      throw new Error(error.detail)
+    }
+
+    return response.json()
+  }
+
+  async deleteDocument(id: string): Promise<void> {
+    return this.request<void>(`/api/documents/${id}`, {
+      method: 'DELETE',
+    })
+  }
+
+  // Variable endpoints
+  async getUserVariables(): Promise<Variables> {
+    return this.request<Variables>('/api/variables/user/me')
+  }
+
+  async updateUserVariables(variables: Variables): Promise<Variables> {
+    return this.request<Variables>('/api/variables/user/me', {
+      method: 'PUT',
+      body: JSON.stringify(variables),
+    })
+  }
+
+  async getAgentVariables(agentId: string): Promise<Variables> {
+    return this.request<Variables>(`/api/variables/agent/${agentId}`)
+  }
+
+  async updateAgentVariables(
+    agentId: string,
+    variables: Variables
+  ): Promise<Variables> {
+    return this.request<Variables>(`/api/variables/agent/${agentId}`, {
+      method: 'PUT',
+      body: JSON.stringify(variables),
+    })
+  }
+
+  async getOrganizationVariables(): Promise<Variables> {
+    return this.request<Variables>('/api/variables/organization')
+  }
+
+  async updateOrganizationVariables(variables: Variables): Promise<Variables> {
+    return this.request<Variables>('/api/variables/organization', {
+      method: 'PUT',
+      body: JSON.stringify(variables),
+    })
+  }
+
+  // Health check
+  async healthCheck(): Promise<{ status: string }> {
+    return this.request<{ status: string }>('/health')
+  }
+}
+
+export const apiClient = new ApiClient()
