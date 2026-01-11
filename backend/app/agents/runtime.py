@@ -23,6 +23,7 @@ from app.variables.service import VariableService
 from app.variables.interpolation import VariableInterpolator
 from app.models.conversation import Message
 from app.mcp.client import mcp_manager, MCPServerConfig, MCPClient
+from app.rag.service import get_rag_service
 
 logger = logging.getLogger(__name__)
 
@@ -192,14 +193,51 @@ class AgentRuntime:
             logger.error(f"Failed to interpolate system prompt: {e}")
             raise ValueError(f"System prompt interpolation error: {str(e)}")
 
+        # RAG: Retrieve relevant context if enabled
+        rag_context = ""
+        if agent.get("rag_enabled", False):
+            logger.info("RAG enabled - retrieving relevant context")
+            try:
+                rag_service = get_rag_service()
+
+                # Get document IDs for this agent
+                document_ids = agent.get("document_ids", [])
+                document_ids = [str(doc_id) for doc_id in document_ids if doc_id]
+
+                if document_ids:
+                    # Retrieve relevant chunks
+                    results = await rag_service.retrieve_context(
+                        query=user_message,
+                        agent_id=agent_id,
+                        document_ids=document_ids,
+                        top_k=5,
+                        score_threshold=0.3
+                    )
+
+                    # Format context
+                    rag_context = rag_service.format_context(results, max_length=4000)
+
+                    if rag_context:
+                        logger.info(f"Retrieved RAG context ({len(rag_context)} chars)")
+                else:
+                    logger.warning("RAG enabled but no documents assigned to agent")
+
+            except Exception as e:
+                logger.error(f"RAG retrieval failed: {e}")
+                # Continue without RAG context rather than failing
+
         # Build messages
         messages = []
 
-        # Add system prompt
+        # Add system prompt (with RAG context if available)
         if system_prompt:
+            full_system_prompt = system_prompt
+            if rag_context:
+                full_system_prompt = f"{system_prompt}\n\n{rag_context}"
+
             messages.append({
                 "role": "system",
-                "content": system_prompt
+                "content": full_system_prompt
             })
 
         # Add conversation history
