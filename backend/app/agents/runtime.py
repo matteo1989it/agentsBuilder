@@ -475,6 +475,27 @@ class AgentRuntime:
             }
         )
 
+
+        # Index message in ElasticSearch for search
+        try:
+            from app.utils.database import db_manager
+            from app.search.service import get_search_service
+            
+            # Get conversation details for indexing
+            conv = await self.db.conversations.find_one({"_id": ObjectId(conversation_id)})
+            if conv:
+                search_service = get_search_service(db_manager.elasticsearch)
+                await search_service.index_message(
+                    conversation_id=conversation_id,
+                    user_id=str(conv["user_id"]),
+                    agent_id=str(conv["agent_id"]),
+                    role=role,
+                    content=content,
+                    timestamp=message["timestamp"]
+                )
+        except Exception as e:
+            logger.warning(f"Failed to index message in ElasticSearch: {e}")
+            # Don't fail the operation if indexing fails
         logger.debug(f"Added {role} message to conversation {conversation_id}")
 
     async def get_conversation_history(
