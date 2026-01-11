@@ -70,3 +70,25 @@ def reset_singletons():
     chunking_module._document_chunker = None
     retrieval_module._retrieval_service = None
     service_module._rag_service = None
+
+
+@pytest.fixture
+async def get_test_db():
+    """
+    Get test MongoDB database instance.
+    
+    Creates a new database connection for each test.
+    """
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from app.config import settings
+    
+    client = AsyncIOMotorClient(settings.MONGODB_URI)
+    db = client[settings.MONGODB_DATABASE]
+    
+    # Ensure TTL index exists for tests
+    await db.session_variables.create_index("expires_at", expireAfterSeconds=0)
+    
+    yield db
+    
+    # Cleanup - client will be closed by MongoDB
+    client.close()
