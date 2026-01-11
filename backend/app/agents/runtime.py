@@ -163,6 +163,30 @@ class AgentRuntime:
         org_id = str(user["org_id"])
 
         logger.info(f"Executing agent '{agent['name']}' for user {user.get('email')}")
+        # Check if this is a workflow agent
+        if agent.get("type") == "workflow":
+            # Delegate to workflow engine
+            from app.workflows.engine import get_workflow_engine
+            
+            workflow_engine = get_workflow_engine(self.db)
+            result = await workflow_engine.execute_workflow(
+                workflow_agent_id=agent_id,
+                user_id=user_id,
+                user_message=user_message,
+                conversation_id=conversation_id or "",
+                conversation_history=conversation_history or [],
+                initial_context=runtime_context
+            )
+            
+            # Return based on streaming mode
+            if streaming:
+                # Yield the complete result
+                async def stream_result():
+                    yield result
+                return stream_result()
+            else:
+                return result
+
 
         # Build variable context
         context = await self.variable_service.build_context(
