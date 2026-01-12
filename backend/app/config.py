@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     # Authentication - LogTo
     LOGTO_ENDPOINT: str = Field(..., description="LogTo endpoint URL")
     LOGTO_APP_ID: Optional[str] = Field(default=None, description="LogTo application ID")
+    # Optional expected audience (override if LogTo issues tokens with different aud)
+    LOGTO_AUDIENCE: Optional[str] = Field(default=None, description="Expected audience (aud) value in JWTs")
 
     # Model Providers
     OPENAI_API_KEY: str = Field(..., description="OpenAI API key")

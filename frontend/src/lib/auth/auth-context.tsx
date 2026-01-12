@@ -20,6 +20,8 @@ export interface User {
   name?: string
   picture?: string
   username?: string
+  roles?: string[]
+  customData?: Record<string, any>
 }
 
 export interface AuthContextType {
@@ -36,6 +38,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined)
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
+  const [rawUserData, setRawUserData] = useState<any>(null)
   const [accessToken, setAccessToken] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const router = useRouter()
@@ -45,8 +48,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       setIsLoading(true)
 
-      // Fetch user info from LogTo session
-      const userResponse = await fetch('/api/auth/user')
+      // Fetch session from NextAuth
+      const userResponse = await fetch('/api/auth/session')
 
       if (!userResponse.ok) {
         // Not authenticated
@@ -55,26 +58,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return
       }
 
-      const userData = await userResponse.json()
+      const sessionData = await userResponse.json()
+      setRawUserData(sessionData)
 
-      // Fetch access token
+      // Fetch access token (idToken preferred) from our token endpoint
       const tokenResponse = await fetch('/api/auth/access-token')
       const tokenData = await tokenResponse.json()
 
-      if (userData && tokenData.accessToken) {
+      // tokenData may include both idToken (JWT) and accessToken (opaque). Prefer idToken for Authorization.
+      const idToken = tokenData.idToken ?? tokenData.accessToken
+      const opaqueAccess = tokenData.idToken ? tokenData.accessToken ?? null : null
+
+      if (sessionData?.user && idToken) {
+        const claims = sessionData.user as any
         const mappedUser: User = {
-          id: userData.sub || userData.id,
-          email: userData.email,
-          name: userData.name || userData.username,
-          picture: userData.picture,
-          username: userData.username,
+          id: claims.id || claims.sub || claims.user_id,
+          email: claims.email,
+          name: claims.name || claims.username,
+          picture: claims.image || claims.picture,
+          username: claims.username,
+          roles: claims.roles || [],
+          customData: claims.customData || claims.custom_data || null,
         }
 
         setUser(mappedUser)
-        setAccessToken(tokenData.accessToken)
+        setAccessToken(idToken)
 
-        // Set token in API client
-        apiClient.setToken(tokenData.accessToken)
+        // Set tokens in API client: idToken as Bearer (verifiable JWT), opaque access token as X-Access-Token if available
+        apiClient.setToken(idToken)
+        if (opaqueAccess) {
+          apiClient.setAccessToken(opaqueAccess)
+        }
       }
     } catch (error) {
       console.error('Failed to fetch user data:', error)
@@ -94,13 +108,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // In production, this might come from user claims or a separate API call
       const orgId = process.env.NEXT_PUBLIC_DEFAULT_ORG_ID || 'default-org'
 
-      // Call backend to sync user from LogTo
-      await apiClient.syncUser(orgId)
+      // Call backend to sync user from LogTo, include raw user data (claims + userInfo)
+      await apiClient.syncUser(orgId, rawUserData)
       console.log('User synced with backend')
     } catch (error) {
       console.error('Failed to sync user with backend:', error)
     }
-  }, [user, accessToken])
+  }, [user, accessToken, rawUserData])
 
   // Load user data on mount
   useEffect(() => {
@@ -115,8 +129,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [user, accessToken, isLoading, syncUser])
 
   const signIn = useCallback(() => {
-    // Redirect to LogTo sign-in page
-    window.location.href = '/api/auth/sign-in'
+    // Redirect to NextAuth sign-in for the Logto provider
+    window.location.href = '/api/auth/signin/logto'
   }, [])
 
   const signOut = useCallback(async () => {
@@ -126,8 +140,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAccessToken(null)
       apiClient.setToken('')
 
-      // Redirect to LogTo sign-out
-      window.location.href = '/api/auth/sign-out'
+      // Redirect to NextAuth sign-out
+      window.location.href = '/api/auth/signout'
     } catch (error) {
       console.error('Sign out error:', error)
     }

@@ -9,7 +9,8 @@
 
 import { LogtoConfig } from '@logto/next'
 
-if (!process.env.NEXT_PUBLIC_LOGTO_ENDPOINT) {
+const LOGTO_ENDPOINT = (process.env.NEXT_PUBLIC_LOGTO_ENDPOINT || '').replace(/\/+$/, '')
+if (!LOGTO_ENDPOINT) {
   throw new Error('NEXT_PUBLIC_LOGTO_ENDPOINT is not set')
 }
 
@@ -28,7 +29,7 @@ if (!process.env.LOGTO_COOKIE_SECRET) {
 export const logtoConfig: LogtoConfig = {
   appId: process.env.NEXT_PUBLIC_LOGTO_APP_ID!,
   appSecret: process.env.LOGTO_APP_SECRET!,
-  endpoint: process.env.NEXT_PUBLIC_LOGTO_ENDPOINT!,
+  endpoint: LOGTO_ENDPOINT,
 
   // Base URL for the Next.js app
   baseUrl: process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000',
