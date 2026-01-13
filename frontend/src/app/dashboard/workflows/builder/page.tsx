@@ -44,6 +44,15 @@ import {
 // Import custom node components
 import { nodeTypes } from '@/components/workflow/nodes'
 import { NodePalette } from '@/components/workflow/node-palette'
+import {
+  AgentNodeConfig,
+  IfElseNodeConfig,
+  MCPNodeConfig,
+  GuardrailsNodeConfig,
+  WhileNodeConfig,
+  GenericNodeConfig,
+  hasNodeConfig,
+} from '@/components/workflow/node-config'
 
 const initialNodes: Node[] = [
   {
@@ -88,6 +97,23 @@ export default function WorkflowBuilderPage() {
       setNodes((nds) => [...nds, newNode])
     },
     [setNodes]
+  )
+
+  const onNodeDataChange = useCallback(
+    (nodeId: string, data: any) => {
+      setNodes((nds) =>
+        nds.map((node) =>
+          node.id === nodeId ? { ...node, data: { ...node.data, ...data } } : node
+        )
+      )
+      // Update selected node if it's the one being edited
+      if (selectedNode && selectedNode.id === nodeId) {
+        setSelectedNode((prev) =>
+          prev ? { ...prev, data: { ...prev.data, ...data } } : null
+        )
+      }
+    },
+    [setNodes, selectedNode]
   )
 
   const onDeleteNode = useCallback(() => {
@@ -252,36 +278,95 @@ export default function WorkflowBuilderPage() {
                 </Button>
               </div>
 
-              <Card className="p-4">
-                <div className="space-y-3">
+              {/* Basic Node Info */}
+              <Card className="p-3">
+                <div className="space-y-2 text-xs">
                   <div>
-                    <label className="text-sm font-medium">Node ID</label>
-                    <p className="text-sm text-muted-foreground">
+                    <span className="font-medium">ID:</span>{' '}
+                    <span className="text-muted-foreground font-mono">
                       {selectedNode.id}
-                    </p>
+                    </span>
                   </div>
                   <div>
-                    <label className="text-sm font-medium">Node Type</label>
-                    <p className="text-sm text-muted-foreground">
+                    <span className="font-medium">Type:</span>{' '}
+                    <span className="text-muted-foreground">
                       {selectedNode.type}
-                    </p>
-                  </div>
-                  <div>
-                    <label className="text-sm font-medium">Label</label>
-                    <p className="text-sm text-muted-foreground">
-                      {selectedNode.data.label}
-                    </p>
+                    </span>
                   </div>
                 </div>
               </Card>
 
-              <div className="text-sm text-muted-foreground">
-                <p className="mb-2">Available actions:</p>
-                <ul className="list-disc list-inside space-y-1">
-                  <li>Drag to reposition</li>
-                  <li>Click and drag from handles to connect</li>
-                  <li>Click to select and configure</li>
-                  <li>Delete with the button above</li>
+              {/* Render appropriate configuration component */}
+              {hasNodeConfig(selectedNode.type || '') ? (
+                <>
+                  {selectedNode.type === 'agent' && (
+                    <AgentNodeConfig
+                      nodeId={selectedNode.id}
+                      data={selectedNode.data}
+                      onChange={onNodeDataChange}
+                    />
+                  )}
+                  {selectedNode.type === 'ifelse' && (
+                    <IfElseNodeConfig
+                      nodeId={selectedNode.id}
+                      data={selectedNode.data}
+                      onChange={onNodeDataChange}
+                    />
+                  )}
+                  {selectedNode.type === 'mcp' && (
+                    <MCPNodeConfig
+                      nodeId={selectedNode.id}
+                      data={selectedNode.data}
+                      onChange={onNodeDataChange}
+                    />
+                  )}
+                  {selectedNode.type === 'guardrails' && (
+                    <GuardrailsNodeConfig
+                      nodeId={selectedNode.id}
+                      data={selectedNode.data}
+                      onChange={onNodeDataChange}
+                    />
+                  )}
+                  {selectedNode.type === 'while' && (
+                    <WhileNodeConfig
+                      nodeId={selectedNode.id}
+                      data={selectedNode.data}
+                      onChange={onNodeDataChange}
+                    />
+                  )}
+                  {(selectedNode.type === 'setstate' ||
+                    selectedNode.type === 'transform' ||
+                    selectedNode.type === 'filesearch' ||
+                    selectedNode.type === 'classify' ||
+                    selectedNode.type === 'userapproval' ||
+                    selectedNode.type === 'note') && (
+                    <GenericNodeConfig
+                      nodeId={selectedNode.id}
+                      nodeType={selectedNode.type}
+                      data={selectedNode.data}
+                      onChange={onNodeDataChange}
+                    />
+                  )}
+                </>
+              ) : (
+                <Card className="p-4">
+                  <p className="text-sm text-muted-foreground text-center">
+                    {selectedNode.type === 'start'
+                      ? 'Start node has no configuration'
+                      : selectedNode.type === 'end'
+                      ? 'End node has no configuration'
+                      : 'No configuration available for this node type'}
+                  </p>
+                </Card>
+              )}
+
+              <div className="text-xs text-muted-foreground bg-muted p-3 rounded-md">
+                <p className="font-medium mb-2">Quick tips:</p>
+                <ul className="space-y-1">
+                  <li>• Drag nodes to reposition</li>
+                  <li>• Drag from handles to connect</li>
+                  <li>• Configure then save changes</li>
+                  <li>• Delete with toolbar button</li>
                 </ul>
               </div>
             </div>
