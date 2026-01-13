@@ -7,6 +7,11 @@ import {
   Document,
   Variables,
   ApiError,
+  MCPServer,
+  CreateMCPServerRequest,
+  UpdateMCPServerRequest,
+  MCPTool,
+  MCPHealthResponse,
 } from '@/types'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
@@ -219,6 +224,57 @@ class ApiClient {
   // Health check
   async healthCheck(): Promise<{ status: string }> {
     return this.request<{ status: string }>('/health')
+  }
+
+  // MCP Server endpoints
+  async getMCPServers(): Promise<MCPServer[]> {
+    return this.request<MCPServer[]>('/api/mcp/servers')
+  }
+
+  async getMCPServer(id: string): Promise<MCPServer> {
+    return this.request<MCPServer>(`/api/mcp/servers/${id}`)
+  }
+
+  async createMCPServer(data: CreateMCPServerRequest): Promise<MCPServer> {
+    return this.request<MCPServer>('/api/mcp/servers', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async updateMCPServer(
+    id: string,
+    data: UpdateMCPServerRequest
+  ): Promise<MCPServer> {
+    return this.request<MCPServer>(`/api/mcp/servers/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async deleteMCPServer(id: string): Promise<void> {
+    return this.request<void>(`/api/mcp/servers/${id}`, {
+      method: 'DELETE',
+    })
+  }
+
+  async getMCPServerTools(
+    serverId: string,
+    forceRefresh = false
+  ): Promise<MCPTool[]> {
+    return this.request<MCPTool[]>(
+      `/api/mcp/servers/${serverId}/tools?force_refresh=${forceRefresh}`
+    )
+  }
+
+  async checkMCPServerHealth(serverId: string): Promise<MCPHealthResponse> {
+    return this.request<MCPHealthResponse>(`/api/mcp/servers/${serverId}/health`)
+  }
+
+  async checkAllMCPServersHealth(): Promise<MCPHealthResponse[]> {
+    return this.request<MCPHealthResponse[]>('/api/mcp/servers/batch-health', {
+      method: 'POST',
+    })
   }
 }
 

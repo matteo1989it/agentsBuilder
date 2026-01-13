@@ -98,6 +98,55 @@ export interface VariableScope {
   context?: Variables
 }
 
+// MCP Server types
+export interface MCPServer {
+  _id: string
+  org_id: string
+  name: string
+  description: string
+  url: string
+  timeout: number
+  headers?: Record<string, string>
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface CreateMCPServerRequest {
+  name: string
+  description: string
+  url: string
+  timeout?: number
+  headers?: Record<string, string>
+  enabled?: boolean
+}
+
+export interface UpdateMCPServerRequest {
+  name?: string
+  description?: string
+  url?: string
+  timeout?: number
+  headers?: Record<string, string>
+  enabled?: boolean
+}
+
+export interface MCPTool {
+  name: string
+  description: string
+  parameters: Record<string, {
+    type: string
+    required: boolean
+    description: string
+  }>
+}
+
+export interface MCPHealthResponse {
+  server_id: string
+  server_name: string
+  is_healthy: boolean
+  message?: string
+}
+
 // API request/response types
 export interface CreateAgentRequest {
   org_id: string
