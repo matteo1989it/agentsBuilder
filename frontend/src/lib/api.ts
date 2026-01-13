@@ -276,6 +276,53 @@ class ApiClient {
       method: 'POST',
     })
   }
+
+  // Workflow methods
+  async getWorkflows(): Promise<types.WorkflowListItem[]> {
+    return this.request<types.WorkflowListItem[]>('/api/workflows')
+  }
+
+  async getWorkflow(id: string): Promise<types.Workflow> {
+    return this.request<types.Workflow>(`/api/workflows/${id}`)
+  }
+
+  async createWorkflow(data: types.CreateWorkflowRequest): Promise<types.Workflow> {
+    return this.request<types.Workflow>('/api/workflows', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async updateWorkflow(
+    id: string,
+    data: types.UpdateWorkflowRequest
+  ): Promise<types.Workflow> {
+    return this.request<types.Workflow>(`/api/workflows/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async deleteWorkflow(id: string): Promise<void> {
+    await this.request<void>(`/api/workflows/${id}`, {
+      method: 'DELETE',
+    })
+  }
+
+  async duplicateWorkflow(id: string): Promise<types.Workflow> {
+    return this.request<types.Workflow>(`/api/workflows/${id}/duplicate`, {
+      method: 'POST',
+    })
+  }
+
+  async validateWorkflow(id: string): Promise<types.WorkflowValidationResult> {
+    return this.request<types.WorkflowValidationResult>(
+      `/api/workflows/${id}/validate`,
+      {
+        method: 'POST',
+      }
+    )
+  }
 }
 
 export const apiClient = new ApiClient()

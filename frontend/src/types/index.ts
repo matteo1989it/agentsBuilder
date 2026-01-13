@@ -187,3 +187,67 @@ export interface WSResponse {
   content?: string
   message?: string
 }
+
+// Workflow types (React Flow format)
+export interface WorkflowNode {
+  id: string
+  type: string
+  data: Record<string, any>
+  position: { x: number; y: number }
+}
+
+export interface WorkflowEdge {
+  id: string
+  source: string
+  target: string
+  sourceHandle?: string | null
+  targetHandle?: string | null
+}
+
+export interface Workflow {
+  _id: string
+  org_id: string
+  name: string
+  description: string
+  nodes: WorkflowNode[]
+  edges: WorkflowEdge[]
+  variables: Record<string, any>
+  enabled: boolean
+  version: number
+  created_at: string
+  updated_at: string
+  created_by: string
+}
+
+export interface WorkflowListItem {
+  _id: string
+  name: string
+  description: string
+  node_count: number
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface CreateWorkflowRequest {
+  name: string
+  description?: string
+  nodes: WorkflowNode[]
+  edges: WorkflowEdge[]
+  variables?: Record<string, any>
+}
+
+export interface UpdateWorkflowRequest {
+  name?: string
+  description?: string
+  nodes?: WorkflowNode[]
+  edges?: WorkflowEdge[]
+  variables?: Record<string, any>
+  enabled?: boolean
+}
+
+export interface WorkflowValidationResult {
+  valid: boolean
+  errors: string[]
+  warnings: string[]
+}
