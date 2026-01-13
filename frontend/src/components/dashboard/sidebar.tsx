@@ -10,12 +10,14 @@ import {
   LogOut,
   Workflow,
   Database,
+  MessageSquare,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/lib/auth/auth-context'
 
 const navigation = [
   { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
+  { name: 'Chat', href: '/dashboard/chat', icon: MessageSquare },
   { name: 'Agents', href: '/dashboard/agents', icon: Bot },
   { name: 'Workflows', href: '/dashboard/workflows', icon: Workflow },
   { name: 'Documents', href: '/dashboard/documents', icon: FileText },
