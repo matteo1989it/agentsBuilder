@@ -13,7 +13,7 @@ from bson import ObjectId
 from pydantic import BaseModel, Field
 
 from app.auth.dependencies import require_auth
-from app.dependencies import get_mongodb
+from app.utils.database import get_mongodb
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
