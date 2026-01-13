@@ -9,7 +9,9 @@ Supports multiple LLM providers:
 All providers support streaming for real-time token generation.
 """
 import logging
+import asyncio
 from typing import AsyncIterator, Dict, Any, Optional
+import openai
 from langchain_openai import ChatOpenAI
 from langchain_anthropic import ChatAnthropic
 from langchain_community.chat_models import ChatOllama
@@ -160,7 +162,9 @@ def _get_ollama_model(
 
 async def stream_chat_response(
     model: BaseChatModel,
-    messages: list[Dict[str, str]]
+    messages: list[Dict[str, str]],
+    retries: int = 1,
+    retry_delay: float = 1.5,
 ) -> AsyncIterator[str]:
     """
     Stream chat response from model.
@@ -195,21 +199,36 @@ async def stream_chat_response(
         else:
             logger.warning(f"Unknown message role: {role}")
 
-    # Stream response
-    try:
-        async for chunk in model.astream(lc_messages):
-            if hasattr(chunk, "content"):
-                yield chunk.content
-            else:
-                yield str(chunk)
-    except Exception as e:
-        logger.error(f"Error streaming response: {e}")
-        raise
+    # Stream response with simple retry on transient OpenAI errors.
+    for attempt in range(retries + 1):
+        has_streamed = False
+        try:
+            async for chunk in model.astream(lc_messages):
+                has_streamed = True
+                if hasattr(chunk, "content"):
+                    yield chunk.content
+                else:
+                    yield str(chunk)
+            return
+        except openai.APIError as e:
+            # Only retry before any tokens were streamed to avoid duplicates.
+            retryable = (e.status_code is None or 500 <= e.status_code < 600) and not has_streamed
+            if attempt < retries and retryable:
+                logger.warning(f"Retrying stream due to APIError (attempt {attempt + 1}): {e}")
+                await asyncio.sleep(retry_delay * (attempt + 1))
+                continue
+            logger.error(f"Error streaming response: {e}")
+            raise
+        except Exception as e:
+            logger.error(f"Error streaming response: {e}")
+            raise
 
 
 async def get_chat_response(
     model: BaseChatModel,
-    messages: list[Dict[str, str]]
+    messages: list[Dict[str, str]],
+    retries: int = 1,
+    retry_delay: float = 1.5,
 ) -> str:
     """
     Get complete chat response from model (non-streaming).
@@ -241,10 +260,19 @@ async def get_chat_response(
         elif role == "assistant":
             lc_messages.append(AIMessage(content=content))
 
-    # Get response
-    try:
-        response = await model.ainvoke(lc_messages)
-        return response.content
-    except Exception as e:
-        logger.error(f"Error getting response: {e}")
-        raise
+    # Get response with simple retry on transient OpenAI errors
+    for attempt in range(retries + 1):
+        try:
+            response = await model.ainvoke(lc_messages)
+            return response.content
+        except openai.APIError as e:
+            retryable = e.status_code is None or 500 <= e.status_code < 600
+            if attempt < retries and retryable:
+                logger.warning(f"Retrying completion due to APIError (attempt {attempt + 1}): {e}")
+                await asyncio.sleep(retry_delay * (attempt + 1))
+                continue
+            logger.error(f"Error getting response: {e}")
+            raise
+        except Exception as e:
+            logger.error(f"Error getting response: {e}")
+            raise

@@ -47,6 +47,7 @@ from app.agents.runtime import AgentRuntime
 from app.utils.websocket import ws_manager
 from app.utils.database import get_mongodb
 from app.auth.jwt_verification import verify_token
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -76,11 +77,31 @@ async def verify_websocket_token(token: str) -> Dict[str, Any]:
         # Decode header
         unverified_header = jwt.get_unverified_header(token)
         kid = unverified_header.get("kid")
+        alg = unverified_header.get("alg")
 
         if not kid:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid token"
+            )
+
+        # Accept the same algorithms as HTTP auth
+        supported_algs = {
+            "RS256",
+            "RS384",
+            "RS512",
+            "PS256",
+            "PS384",
+            "PS512",
+            "ES256",
+            "ES384",
+            "ES512",
+        }
+
+        if not alg or alg not in supported_algs:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=f"Invalid token: unsupported alg '{alg}'"
             )
 
         # Find key
@@ -96,17 +117,31 @@ async def verify_websocket_token(token: str) -> Dict[str, Any]:
                 detail="Invalid token"
             )
 
-        # Verify and decode
-        payload = jwt.decode(
-            token,
-            key,
-            algorithms=["RS256"],
-            options={
-                "verify_signature": True,
-                "verify_exp": True,
-                "verify_iat": True,
-            }
-        )
+        # Verify and decode (respect the algorithm declared in the token)
+        expected_aud = settings.LOGTO_AUDIENCE or settings.LOGTO_APP_ID
+        # Skip at_hash verification for WebSocket tokens since there is no paired access token in the WS query
+        decode_options = {
+            "verify_signature": True,
+            "verify_exp": True,
+            "verify_iat": True,
+            "verify_at_hash": False,
+        }
+
+        if expected_aud:
+            payload = jwt.decode(
+                token,
+                key,
+                algorithms=[alg],
+                audience=expected_aud,
+                options=decode_options,
+            )
+        else:
+            payload = jwt.decode(
+                token,
+                key,
+                algorithms=[alg],
+                options=decode_options,
+            )
 
         return payload
 
@@ -218,6 +253,9 @@ async def chat_websocket(
         while True:
             # Receive message from client
             data = await websocket.receive_text()
+            logger.debug(f"WS raw message from user {user_id}: {data}")
+
+            print(data)
 
             try:
                 message_data = json.loads(data)
@@ -279,7 +317,7 @@ async def chat_websocket(
                     conversation_history=history,
                     runtime_context=runtime_context,
                     streaming=True
-                ):
+                ): # type: ignore
                     # Send token to client
                     await ws_manager.send_personal_message(
                         {
@@ -330,8 +368,9 @@ async def chat_websocket(
                     websocket
                 )
 
-    except WebSocketDisconnect:
-        logger.info(f"WebSocket disconnected for user {user_id}")
+    except WebSocketDisconnect as e:
+        code = getattr(e, "code", None)
+        logger.info(f"WebSocket disconnected for user {user_id}. code={code}")
         ws_manager.disconnect(websocket)
 
     except Exception as e:
