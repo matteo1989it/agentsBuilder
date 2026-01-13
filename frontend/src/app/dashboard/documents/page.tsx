@@ -1,23 +1,73 @@
 'use client'
 
-import { useState } from 'react'
-import { Upload, FileText, Trash2, Search } from 'lucide-react'
+import { useState, useRef } from 'react'
+import { Upload, FileText, Trash2, Search, Loader2 } from 'lucide-react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Label } from '@/components/ui/label'
+import { apiClient } from '@/lib/api'
 import type { Document } from '@/types'
-
-// Mock data
-const mockDocuments: Document[] = []
 
 export default function DocumentsPage() {
   const [searchQuery, setSearchQuery] = useState('')
-  const [documents] = useState<Document[]>(mockDocuments)
+  const [isUploadOpen, setIsUploadOpen] = useState(false)
+  const [selectedAgentId, setSelectedAgentId] = useState<string>('')
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const queryClient = useQueryClient()
+
+  // Fetch documents
+  const { data: documents = [], isLoading, error } = useQuery({
+    queryKey: ['documents'],
+    queryFn: () => apiClient.getDocuments(),
+  })
+
+  // Fetch agents for upload dialog
+  const { data: agents = [] } = useQuery({
+    queryKey: ['agents'],
+    queryFn: () => apiClient.getAgents(),
+  })
+
+  // Upload mutation
+  const uploadMutation = useMutation({
+    mutationFn: ({ agentId, file }: { agentId: string; file: File }) =>
+      apiClient.uploadDocument(agentId, file),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['documents'] })
+      setIsUploadOpen(false)
+      setSelectedFile(null)
+      setSelectedAgentId('')
+    },
+  })
+
+  // Delete mutation
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => apiClient.deleteDocument(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['documents'] })
+    },
+  })
 
   const filteredDocuments = documents.filter((doc) =>
     doc.filename.toLowerCase().includes(searchQuery.toLowerCase())
   )
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files[0]) {
+      setSelectedFile(e.target.files[0])
+      setIsUploadOpen(true)
+    }
+  }
+
+  const handleUpload = async () => {
+    if (!selectedFile || !selectedAgentId) return
+
+    await uploadMutation.mutateAsync({ agentId: selectedAgentId, file: selectedFile })
+  }
 
   const formatFileSize = (bytes: number): string => {
     if (bytes < 1024) return bytes + ' B'
@@ -25,8 +75,40 @@ export default function DocumentsPage() {
     return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
   }
 
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]">
+        <div className="text-center space-y-4">
+          <Loader2 className="h-8 w-8 animate-spin mx-auto text-primary" />
+          <p className="text-muted-foreground">Loading documents...</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]">
+        <Card>
+          <CardContent className="p-6">
+            <p className="text-destructive">Failed to load documents. Please try again.</p>
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-6">
+      {/* Hidden file input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".pdf,.docx,.txt"
+        className="hidden"
+        onChange={handleFileSelect}
+      />
+
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
@@ -35,11 +117,76 @@ export default function DocumentsPage() {
             Manage knowledge base documents for your agents
           </p>
         </div>
-        <Button>
+        <Button onClick={() => fileInputRef.current?.click()}>
           <Upload className="h-4 w-4 mr-2" />
           Upload Document
         </Button>
       </div>
+
+      {/* Upload Dialog */}
+      {isUploadOpen && selectedFile && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Upload Document</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div>
+              <Label>Selected File</Label>
+              <p className="text-sm text-muted-foreground mt-1">
+                {selectedFile.name} ({formatFileSize(selectedFile.size)})
+              </p>
+            </div>
+            <div className="space-y-2">
+              <Label>Assign to Agent</Label>
+              <Select value={selectedAgentId} onValueChange={setSelectedAgentId}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Select an agent..." />
+                </SelectTrigger>
+                <SelectContent>
+                  {agents.map((agent) => (
+                    <SelectItem key={agent._id} value={agent._id}>
+                      {agent.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex gap-2">
+              <Button
+                onClick={handleUpload}
+                disabled={!selectedAgentId || uploadMutation.isPending}
+              >
+                {uploadMutation.isPending ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    Uploading...
+                  </>
+                ) : (
+                  <>
+                    <Upload className="h-4 w-4 mr-2" />
+                    Upload
+                  </>
+                )}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setIsUploadOpen(false)
+                  setSelectedFile(null)
+                  setSelectedAgentId('')
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+            {uploadMutation.isError && (
+              <p className="text-sm text-destructive">
+                Failed to upload document. Please try again.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Search */}
       <div className="flex items-center gap-4">
@@ -64,7 +211,7 @@ export default function DocumentsPage() {
               Upload documents to provide additional knowledge to your agents.
               Supported formats: PDF, DOCX, TXT
             </p>
-            <Button>
+            <Button onClick={() => fileInputRef.current?.click()}>
               <Upload className="h-4 w-4 mr-2" />
               Upload Your First Document
             </Button>
@@ -73,7 +220,11 @@ export default function DocumentsPage() {
       ) : (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {filteredDocuments.map((doc) => (
-            <DocumentCard key={doc._id} document={doc} />
+            <DocumentCard
+              key={doc._id}
+              document={doc}
+              onDelete={(id) => deleteMutation.mutate(id)}
+            />
           ))}
         </div>
       )}
@@ -113,9 +264,39 @@ export default function DocumentsPage() {
   )
 }
 
-function DocumentCard({ document }: { document: Document }) {
+function DocumentCard({
+  document,
+  onDelete
+}: {
+  document: Document
+  onDelete: (id: string) => void
+}) {
+  const [isDeleting, setIsDeleting] = useState(false)
+
+  const handleDelete = async () => {
+    if (!confirm(`Are you sure you want to delete "${document.filename}"?`)) {
+      return
+    }
+
+    setIsDeleting(true)
+    try {
+      await onDelete(document._id)
+    } catch (error) {
+      console.error('Failed to delete document:', error)
+      alert('Failed to delete document')
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
   const getFileIcon = (type: string) => {
     return <FileText className="h-5 w-5" />
+  }
+
+  const formatFileSize = (bytes: number): string => {
+    if (bytes < 1024) return bytes + ' B'
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
   }
 
   return (
@@ -132,8 +313,18 @@ function DocumentCard({ document }: { document: Document }) {
             </p>
           </div>
         </div>
-        <Button variant="ghost" size="icon" className="h-8 w-8">
-          <Trash2 className="h-4 w-4 text-destructive" />
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={handleDelete}
+          disabled={isDeleting}
+        >
+          {isDeleting ? (
+            <Loader2 className="h-4 w-4 animate-spin text-destructive" />
+          ) : (
+            <Trash2 className="h-4 w-4 text-destructive" />
+          )}
         </Button>
       </CardHeader>
       <CardContent>
@@ -148,10 +339,4 @@ function DocumentCard({ document }: { document: Document }) {
       </CardContent>
     </Card>
   )
-}
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return bytes + ' B'
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
 }

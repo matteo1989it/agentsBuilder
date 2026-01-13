@@ -1,13 +1,15 @@
 'use client'
 
-import { useState } from 'react'
-import { Save, Plus, Trash2 } from 'lucide-react'
+import { useState, useEffect } from 'react'
+import { Save, Plus, Trash2, Loader2 } from 'lucide-react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
+import { apiClient } from '@/lib/api'
 
 interface Variable {
   key: string
@@ -15,20 +17,73 @@ interface Variable {
 }
 
 export default function VariablesPage() {
-  // User variables
-  const [userVars, setUserVars] = useState<Variable[]>([
-    { key: 'name', value: 'John Doe' },
-    { key: 'email', value: 'john@example.com' },
-  ])
+  const queryClient = useQueryClient()
+  const [isSaving, setIsSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState(false)
+
+  // Fetch user variables
+  const { data: userVariables, isLoading: loadingUser } = useQuery({
+    queryKey: ['userVariables'],
+    queryFn: () => apiClient.getUserVariables(),
+  })
+
+  // Fetch organization variables
+  const { data: orgVariables, isLoading: loadingOrg } = useQuery({
+    queryKey: ['orgVariables'],
+    queryFn: () => apiClient.getOrganizationVariables(),
+  })
+
+  // Local state for editing
+  const [userVars, setUserVars] = useState<Variable[]>([])
   const [newUserKey, setNewUserKey] = useState('')
   const [newUserValue, setNewUserValue] = useState('')
 
-  // Organization variables
-  const [orgVars, setOrgVars] = useState<Variable[]>([
-    { key: 'company_name', value: 'Acme Corp' },
-  ])
+  const [orgVars, setOrgVars] = useState<Variable[]>([])
   const [newOrgKey, setNewOrgKey] = useState('')
   const [newOrgValue, setNewOrgValue] = useState('')
+
+  // Initialize local state from API data
+  useEffect(() => {
+    if (userVariables) {
+      const vars = Object.entries(userVariables).map(([key, value]) => ({
+        key,
+        value: String(value),
+      }))
+      setUserVars(vars)
+    }
+  }, [userVariables])
+
+  useEffect(() => {
+    if (orgVariables) {
+      const vars = Object.entries(orgVariables).map(([key, value]) => ({
+        key,
+        value: String(value),
+      }))
+      setOrgVars(vars)
+    }
+  }, [orgVariables])
+
+  // Update mutations
+  const updateUserVarsMutation = useMutation({
+    mutationFn: (variables: Record<string, any>) =>
+      apiClient.updateUserVariables(variables),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['userVariables'] })
+      setSuccess(true)
+      setTimeout(() => setSuccess(false), 3000)
+    },
+  })
+
+  const updateOrgVarsMutation = useMutation({
+    mutationFn: (variables: Record<string, any>) =>
+      apiClient.updateOrganizationVariables(variables),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['orgVariables'] })
+      setSuccess(true)
+      setTimeout(() => setSuccess(false), 3000)
+    },
+  })
 
   const handleAddUserVar = () => {
     if (newUserKey && newUserValue) {
@@ -62,9 +117,36 @@ export default function VariablesPage() {
     setOrgVars(orgVars.map((v) => (v.key === key ? { ...v, value } : v)))
   }
 
-  const handleSave = () => {
-    // TODO: Save to API
-    console.log('Saving variables...')
+  const handleSave = async () => {
+    setIsSaving(true)
+    setError(null)
+
+    try {
+      // Convert arrays back to objects
+      const userVarsObj = userVars.reduce((acc, v) => ({ ...acc, [v.key]: v.value }), {})
+      const orgVarsObj = orgVars.reduce((acc, v) => ({ ...acc, [v.key]: v.value }), {})
+
+      // Save both in parallel
+      await Promise.all([
+        updateUserVarsMutation.mutateAsync(userVarsObj),
+        updateOrgVarsMutation.mutateAsync(orgVarsObj),
+      ])
+    } catch (err: any) {
+      setError(err.message || 'Failed to save variables')
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  if (loadingUser || loadingOrg) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]">
+        <div className="text-center space-y-4">
+          <Loader2 className="h-8 w-8 animate-spin mx-auto text-primary" />
+          <p className="text-muted-foreground">Loading variables...</p>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -77,11 +159,37 @@ export default function VariablesPage() {
             Manage variables across different scopes
           </p>
         </div>
-        <Button onClick={handleSave}>
-          <Save className="h-4 w-4 mr-2" />
-          Save Changes
+        <Button onClick={handleSave} disabled={isSaving}>
+          {isSaving ? (
+            <>
+              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              Saving...
+            </>
+          ) : (
+            <>
+              <Save className="h-4 w-4 mr-2" />
+              Save Changes
+            </>
+          )}
         </Button>
       </div>
+
+      {/* Status messages */}
+      {error && (
+        <Card className="border-destructive">
+          <CardContent className="p-4">
+            <p className="text-sm text-destructive">{error}</p>
+          </CardContent>
+        </Card>
+      )}
+
+      {success && (
+        <Card className="border-green-500">
+          <CardContent className="p-4">
+            <p className="text-sm text-green-600">Variables saved successfully!</p>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Variable Scopes Info */}
       <Card>

@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft, Save, Loader2 } from 'lucide-react'
 import Link from 'next/link'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -12,11 +13,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { PromptEditor } from '@/components/editor/prompt-editor'
 import { Badge } from '@/components/ui/badge'
+import { apiClient } from '@/lib/api'
 import type { CreateAgentRequest, ModelConfig, ToolConfig } from '@/types'
 
 export default function NewAgentPage() {
   const router = useRouter()
+  const queryClient = useQueryClient()
   const [isSaving, setIsSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   // Form state
   const [name, setName] = useState('')
@@ -78,8 +82,22 @@ Guidelines:
     setRequiredVars(requiredVars.filter((v) => v !== varName))
   }
 
+  // Create agent mutation
+  const createAgentMutation = useMutation({
+    mutationFn: (data: CreateAgentRequest) => apiClient.createAgent(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['agents'] })
+      router.push('/dashboard/agents')
+    },
+    onError: (err: any) => {
+      setError(err.message || 'Failed to create agent')
+      setIsSaving(false)
+    },
+  })
+
   const handleSave = async () => {
     setIsSaving(true)
+    setError(null)
 
     try {
       const modelConfig: ModelConfig = {
@@ -89,8 +107,12 @@ Guidelines:
         ...(maxTokens && { max_tokens: parseInt(maxTokens) }),
       }
 
+      // Get org_id from environment (for MVP)
+      // In production, this would come from user's organization
+      const orgId = process.env.NEXT_PUBLIC_DEFAULT_ORG_ID || 'default-org'
+
       const agentData: CreateAgentRequest = {
-        org_id: 'temp-org-id', // This should come from user context
+        org_id: orgId,
         name,
         type,
         system_prompt_template: systemPrompt,
@@ -101,18 +123,10 @@ Guidelines:
         optional_user_variables: optionalVars,
       }
 
-      // TODO: Call API to create agent
-      console.log('Creating agent:', agentData)
-
-      // Simulate API call
-      await new Promise((resolve) => setTimeout(resolve, 1000))
-
-      // Navigate to agents list
-      router.push('/dashboard/agents')
+      await createAgentMutation.mutateAsync(agentData)
     } catch (error) {
       console.error('Failed to create agent:', error)
-    } finally {
-      setIsSaving(false)
+      // Error is handled in onError
     }
   }
 
@@ -147,6 +161,15 @@ Guidelines:
           )}
         </Button>
       </div>
+
+      {/* Error message */}
+      {error && (
+        <Card className="border-destructive">
+          <CardContent className="p-4">
+            <p className="text-sm text-destructive">{error}</p>
+          </CardContent>
+        </Card>
+      )}
 
       <Tabs defaultValue="basic" className="space-y-4">
         <TabsList>

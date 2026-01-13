@@ -2,23 +2,59 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { Plus, Search, MoreVertical, Pencil, Trash2, Bot } from 'lucide-react'
+import { Plus, Search, MoreVertical, Pencil, Trash2, Bot, Loader2 } from 'lucide-react'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
+import { apiClient } from '@/lib/api'
 import type { Agent } from '@/types'
-
-// Mock data for demonstration
-const mockAgents: Agent[] = []
 
 export default function AgentsPage() {
   const [searchQuery, setSearchQuery] = useState('')
-  const agents = mockAgents
+  const queryClient = useQueryClient()
+
+  // Fetch agents from API
+  const { data: agents = [], isLoading, error } = useQuery({
+    queryKey: ['agents'],
+    queryFn: () => apiClient.getAgents(),
+  })
+
+  // Delete agent mutation
+  const deleteAgentMutation = useMutation({
+    mutationFn: (agentId: string) => apiClient.deleteAgent(agentId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['agents'] })
+    },
+  })
 
   const filteredAgents = agents.filter((agent) =>
     agent.name.toLowerCase().includes(searchQuery.toLowerCase())
   )
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]">
+        <div className="text-center space-y-4">
+          <Loader2 className="h-8 w-8 animate-spin mx-auto text-primary" />
+          <p className="text-muted-foreground">Loading agents...</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]">
+        <Card>
+          <CardContent className="p-6">
+            <p className="text-destructive">Failed to load agents. Please try again.</p>
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-6">
@@ -72,7 +108,11 @@ export default function AgentsPage() {
       ) : (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {filteredAgents.map((agent) => (
-            <AgentCard key={agent._id} agent={agent} />
+            <AgentCard
+              key={agent._id}
+              agent={agent}
+              onDelete={(id) => deleteAgentMutation.mutate(id)}
+            />
           ))}
         </div>
       )}
@@ -80,7 +120,31 @@ export default function AgentsPage() {
   )
 }
 
-function AgentCard({ agent }: { agent: Agent }) {
+function AgentCard({
+  agent,
+  onDelete
+}: {
+  agent: Agent
+  onDelete: (id: string) => void
+}) {
+  const [isDeleting, setIsDeleting] = useState(false)
+
+  const handleDelete = async () => {
+    if (!confirm(`Are you sure you want to delete "${agent.name}"?`)) {
+      return
+    }
+
+    setIsDeleting(true)
+    try {
+      await onDelete(agent._id)
+    } catch (error) {
+      console.error('Failed to delete agent:', error)
+      alert('Failed to delete agent')
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
   return (
     <Card className="hover:shadow-md transition-shadow">
       <CardHeader className="flex flex-row items-start justify-between space-y-0">
@@ -93,16 +157,13 @@ function AgentCard({ agent }: { agent: Agent }) {
             <Badge variant="outline" className="text-xs">
               {agent.model_config.provider}
             </Badge>
-            {agent.tools.length > 0 && (
+            {agent.tools && agent.tools.length > 0 && (
               <Badge variant="outline" className="text-xs">
                 {agent.tools.length} tools
               </Badge>
             )}
           </div>
         </div>
-        <button className="text-muted-foreground hover:text-foreground">
-          <MoreVertical className="h-4 w-4" />
-        </button>
       </CardHeader>
       <CardContent>
         <p className="text-sm text-muted-foreground line-clamp-2 mb-4">
@@ -115,8 +176,17 @@ function AgentCard({ agent }: { agent: Agent }) {
               Edit
             </Button>
           </Link>
-          <Button variant="outline" size="sm">
-            <Trash2 className="h-3 w-3" />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleDelete}
+            disabled={isDeleting}
+          >
+            {isDeleting ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Trash2 className="h-3 w-3" />
+            )}
           </Button>
         </div>
       </CardContent>

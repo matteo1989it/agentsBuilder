@@ -14,6 +14,7 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
 class ApiClient {
   private baseUrl: string
   private token: string | null = null
+  private accessToken: string | null = null
 
   constructor(baseUrl: string = API_URL) {
     this.baseUrl = baseUrl
@@ -23,8 +24,13 @@ class ApiClient {
     this.token = token
   }
 
+  setAccessToken(token: string) {
+    this.accessToken = token
+  }
+
   clearToken() {
     this.token = null
+    this.accessToken = null
   }
 
   private async request<T>(
@@ -32,13 +38,16 @@ class ApiClient {
     options: RequestInit = {}
   ): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`
-    const headers: HeadersInit = {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    }
+    const headers = new Headers(options.headers || {})
+    headers.set('Content-Type', 'application/json')
 
     if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`
+      headers.set('Authorization', `Bearer ${this.token}`)
+    }
+
+    if (this.accessToken) {
+      // Provide opaque access token separately for servers that need to validate at_hash
+      headers.set('X-Access-Token', this.accessToken)
     }
 
     const response = await fetch(url, {
@@ -62,10 +71,10 @@ class ApiClient {
   }
 
   // User endpoints
-  async syncUser(orgId: string): Promise<User> {
+  async syncUser(orgId: string, userInfo?: Record<string, any>): Promise<User> {
     return this.request<User>('/api/users/sync', {
       method: 'POST',
-      body: JSON.stringify({ org_id: orgId }),
+      body: JSON.stringify({ org_id: orgId, user_info: userInfo || {} }),
     })
   }
 
@@ -138,10 +147,14 @@ class ApiClient {
     formData.append('agent_id', agentId)
 
     const url = `${this.baseUrl}/api/documents`
-    const headers: HeadersInit = {}
+    const headers = new Headers()
 
     if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`
+      headers.set('Authorization', `Bearer ${this.token}`)
+    }
+
+    if (this.accessToken) {
+      headers.set('X-Access-Token', this.accessToken)
     }
 
     const response = await fetch(url, {

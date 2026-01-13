@@ -60,9 +60,13 @@ app = FastAPI(
 )
 
 # CORS middleware
+# Ensure localhost dev origins are always allowed (covers `localhost` and `127.0.0.1`).
+allowed_origins = {origin.strip() for origin in settings.ALLOWED_ORIGINS.split(",") if origin.strip()}
+allowed_origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.ALLOWED_ORIGINS.split(","),
+    allow_origins=sorted(allowed_origins),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
