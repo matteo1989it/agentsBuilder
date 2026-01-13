@@ -1,19 +1,20 @@
 'use client'
 
 /**
- * Workflow Builder Page
- *
- * Visual workflow editor using React Flow for creating multi-agent workflows.
+ * Workflow Builder Page with Backend Integration
  *
  * Features:
- * - Drag-and-drop node creation
- * - Visual connections between nodes
+ * - Load existing workflows from database
+ * - Save/update workflows to database
+ * - Visual drag-and-drop builder
  * - Node configuration
- * - Save/load workflows
  * - JSON import/export
+ * - Workflow validation
  */
 
-import { useCallback, useState } from 'react'
+import { useCallback, useState, useEffect } from 'react'
+import { useSearchParams, useRouter } from 'next/navigation'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import ReactFlow, {
   MiniMap,
   Controls,
@@ -35,11 +36,14 @@ import {
   Save,
   Upload,
   Download,
-  Play,
   Trash2,
-  Settings,
-  Plus,
+  Loader2,
+  CheckCircle,
+  ArrowLeft,
 } from 'lucide-react'
+import Link from 'next/link'
+import { apiClient } from '@/lib/api'
+import type { Workflow } from '@/types'
 
 // Import custom node components
 import { nodeTypes } from '@/components/workflow/nodes'
@@ -53,6 +57,7 @@ import {
   GenericNodeConfig,
   hasNodeConfig,
 } from '@/components/workflow/node-config'
+import { SaveWorkflowDialog } from '@/components/workflow/SaveWorkflowDialog'
 
 const initialNodes: Node[] = [
   {
@@ -66,10 +71,110 @@ const initialNodes: Node[] = [
 const initialEdges: Edge[] = []
 
 export default function WorkflowBuilderPage() {
+  const searchParams = useSearchParams()
+  const router = useRouter()
+  const queryClient = useQueryClient()
+  const workflowId = searchParams.get('id')
+
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes)
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges)
   const [selectedNode, setSelectedNode] = useState<Node | null>(null)
   const [showPalette, setShowPalette] = useState(true)
+  const [showSaveDialog, setShowSaveDialog] = useState(false)
+  const [workflowName, setWorkflowName] = useState('')
+  const [workflowDescription, setWorkflowDescription] = useState('')
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
+
+  // Load workflow if ID is provided
+  const { data: workflow, isLoading: isLoadingWorkflow } = useQuery({
+    queryKey: ['workflow', workflowId],
+    queryFn: () => apiClient.getWorkflow(workflowId!),
+    enabled: !!workflowId,
+  })
+
+  // Load workflow data into editor
+  useEffect(() => {
+    if (workflow) {
+      setNodes(workflow.nodes as Node[])
+      setEdges(workflow.edges as Edge[])
+      setWorkflowName(workflow.name)
+      setWorkflowDescription(workflow.description)
+      setHasUnsavedChanges(false)
+    }
+  }, [workflow, setNodes, setEdges])
+
+  // Track unsaved changes
+  useEffect(() => {
+    if (workflow) {
+      setHasUnsavedChanges(true)
+    }
+  }, [nodes, edges])
+
+  // Create workflow mutation
+  const createMutation = useMutation({
+    mutationFn: (data: { name: string; description: string }) =>
+      apiClient.createWorkflow({
+        name: data.name,
+        description: data.description,
+        nodes: nodes.map(n => ({
+          id: n.id,
+          type: n.type!,
+          data: n.data,
+          position: n.position,
+        })),
+        edges: edges.map(e => ({
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          sourceHandle: e.sourceHandle || null,
+          targetHandle: e.targetHandle || null,
+        })),
+      }),
+    onSuccess: (data) => {
+      setShowSaveDialog(false)
+      setHasUnsavedChanges(false)
+      setWorkflowName(data.name)
+      setWorkflowDescription(data.description)
+      queryClient.invalidateQueries({ queryKey: ['workflows'] })
+      // Navigate to edit mode with the new workflow ID
+      router.push(`/dashboard/workflows/builder?id=${data._id}`)
+    },
+  })
+
+  // Update workflow mutation
+  const updateMutation = useMutation({
+    mutationFn: (data: { name: string; description: string }) =>
+      apiClient.updateWorkflow(workflowId!, {
+        name: data.name,
+        description: data.description,
+        nodes: nodes.map(n => ({
+          id: n.id,
+          type: n.type!,
+          data: n.data,
+          position: n.position,
+        })),
+        edges: edges.map(e => ({
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          sourceHandle: e.sourceHandle || null,
+          targetHandle: e.targetHandle || null,
+        })),
+      }),
+    onSuccess: (data) => {
+      setShowSaveDialog(false)
+      setHasUnsavedChanges(false)
+      setWorkflowName(data.name)
+      setWorkflowDescription(data.description)
+      queryClient.invalidateQueries({ queryKey: ['workflow', workflowId] })
+      queryClient.invalidateQueries({ queryKey: ['workflows'] })
+    },
+  })
+
+  // Validate workflow mutation
+  const validateMutation = useMutation({
+    mutationFn: () => apiClient.validateWorkflow(workflowId!),
+  })
 
   const onConnect = useCallback(
     (params: Connection) => setEdges((eds) => addEdge(params, eds)),
@@ -106,7 +211,6 @@ export default function WorkflowBuilderPage() {
           node.id === nodeId ? { ...node, data: { ...node.data, ...data } } : node
         )
       )
-      // Update selected node if it's the one being edited
       if (selectedNode && selectedNode.id === nodeId) {
         setSelectedNode((prev) =>
           prev ? { ...prev, data: { ...prev.data, ...data } } : null
@@ -137,8 +241,9 @@ export default function WorkflowBuilderPage() {
     }
   }, [setNodes, setEdges])
 
-  const onSaveWorkflow = useCallback(() => {
+  const onExportJSON = useCallback(() => {
     const workflow = {
+      name: workflowName || 'Untitled Workflow',
       nodes,
       edges,
     }
@@ -148,12 +253,12 @@ export default function WorkflowBuilderPage() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `workflow-${Date.now()}.json`
+    a.download = `${workflowName || 'workflow'}-${Date.now()}.json`
     a.click()
     URL.revokeObjectURL(url)
-  }, [nodes, edges])
+  }, [nodes, edges, workflowName])
 
-  const onLoadWorkflow = useCallback(
+  const onImportJSON = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0]
       if (file) {
@@ -163,43 +268,123 @@ export default function WorkflowBuilderPage() {
             const workflow = JSON.parse(e.target?.result as string)
             setNodes(workflow.nodes || [])
             setEdges(workflow.edges || [])
+            if (workflow.name) {
+              setWorkflowName(workflow.name)
+            }
           } catch (error) {
             alert('Failed to load workflow. Invalid JSON format.')
           }
         }
         reader.readAsText(file)
       }
+      // Reset file input
+      event.target.value = ''
     },
     [setNodes, setEdges]
   )
+
+  const handleSave = (name: string, description: string) => {
+    if (workflowId) {
+      updateMutation.mutate({ name, description })
+    } else {
+      createMutation.mutate({ name, description })
+    }
+  }
+
+  const handleValidate = async () => {
+    if (!workflowId) {
+      alert('Please save the workflow first before validating.')
+      return
+    }
+
+    try {
+      const result = await validateMutation.mutateAsync()
+
+      if (result.valid) {
+        alert('✓ Workflow is valid!\n\n' +
+          (result.warnings.length > 0
+            ? `Warnings:\n${result.warnings.map(w => `• ${w}`).join('\n')}`
+            : 'No warnings.'))
+      } else {
+        alert('✗ Validation failed:\n\n' +
+          `Errors:\n${result.errors.map(e => `• ${e}`).join('\n')}\n\n` +
+          (result.warnings.length > 0
+            ? `Warnings:\n${result.warnings.map(w => `• ${w}`).join('\n')}`
+            : ''))
+      }
+    } catch (error) {
+      alert('Failed to validate workflow. Please try again.')
+    }
+  }
+
+  if (isLoadingWorkflow) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <div className="text-center space-y-4">
+          <Loader2 className="h-8 w-8 animate-spin mx-auto" />
+          <p className="text-muted-foreground">Loading workflow...</p>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="h-[calc(100vh-4rem)] flex flex-col">
       {/* Header */}
       <div className="flex items-center justify-between p-4 border-b">
-        <div>
-          <h1 className="text-2xl font-bold">Workflow Builder</h1>
-          <p className="text-sm text-muted-foreground">
-            Design multi-agent workflows visually
-          </p>
+        <div className="flex items-center gap-4">
+          <Link href="/dashboard/workflows">
+            <Button variant="ghost" size="sm">
+              <ArrowLeft className="h-4 w-4 mr-2" />
+              Back
+            </Button>
+          </Link>
+          <div>
+            <div className="flex items-center gap-2">
+              <h1 className="text-2xl font-bold">
+                {workflowName || 'New Workflow'}
+              </h1>
+              {hasUnsavedChanges && (
+                <span className="text-xs text-muted-foreground">(unsaved changes)</span>
+              )}
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {workflowDescription || 'Design multi-agent workflows visually'}
+            </p>
+          </div>
         </div>
         <div className="flex gap-2">
-          <label htmlFor="load-workflow">
+          {workflowId && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleValidate}
+              disabled={validateMutation.isPending}
+            >
+              {validateMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <CheckCircle className="h-4 w-4 mr-2" />
+              )}
+              Validate
+            </Button>
+          )}
+          <label htmlFor="import-workflow">
             <Button variant="outline" size="sm" asChild>
               <span>
                 <Upload className="h-4 w-4 mr-2" />
-                Load
+                Import
               </span>
             </Button>
           </label>
           <input
-            id="load-workflow"
+            id="import-workflow"
             type="file"
             accept=".json"
             className="hidden"
-            onChange={onLoadWorkflow}
+            onChange={onImportJSON}
           />
-          <Button variant="outline" size="sm" onClick={onSaveWorkflow}>
+          <Button variant="outline" size="sm" onClick={onExportJSON}>
             <Download className="h-4 w-4 mr-2" />
             Export
           </Button>
@@ -207,9 +392,17 @@ export default function WorkflowBuilderPage() {
             <Trash2 className="h-4 w-4 mr-2" />
             Clear
           </Button>
-          <Button size="sm">
-            <Save className="h-4 w-4 mr-2" />
-            Save Workflow
+          <Button
+            size="sm"
+            onClick={() => setShowSaveDialog(true)}
+            disabled={createMutation.isPending || updateMutation.isPending}
+          >
+            {createMutation.isPending || updateMutation.isPending ? (
+              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+            ) : (
+              <Save className="h-4 w-4 mr-2" />
+            )}
+            {workflowId ? 'Save' : 'Save As...'}
           </Button>
         </div>
       </div>
@@ -394,6 +587,17 @@ export default function WorkflowBuilderPage() {
             </ul>
           </Card>
         </div>
+      )}
+
+      {/* Save Dialog */}
+      {showSaveDialog && (
+        <SaveWorkflowDialog
+          currentName={workflowName}
+          currentDescription={workflowDescription}
+          isSaving={createMutation.isPending || updateMutation.isPending}
+          onSave={handleSave}
+          onCancel={() => setShowSaveDialog(false)}
+        />
       )}
     </div>
   )
