@@ -40,6 +40,7 @@ import {
   Loader2,
   CheckCircle,
   ArrowLeft,
+  Play,
 } from 'lucide-react'
 import Link from 'next/link'
 import { apiClient } from '@/lib/api'
@@ -58,6 +59,7 @@ import {
   hasNodeConfig,
 } from '@/components/workflow/node-config'
 import { SaveWorkflowDialog } from '@/components/workflow/SaveWorkflowDialog'
+import { TestWorkflowDialog } from '@/components/workflow/TestWorkflowDialog'
 
 const initialNodes: Node[] = [
   {
@@ -81,6 +83,7 @@ export default function WorkflowBuilderPage() {
   const [selectedNode, setSelectedNode] = useState<Node | null>(null)
   const [showPalette, setShowPalette] = useState(true)
   const [showSaveDialog, setShowSaveDialog] = useState(false)
+  const [showTestDialog, setShowTestDialog] = useState(false)
   const [workflowName, setWorkflowName] = useState('')
   const [workflowDescription, setWorkflowDescription] = useState('')
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
@@ -355,19 +358,29 @@ export default function WorkflowBuilderPage() {
         </div>
         <div className="flex gap-2">
           {workflowId && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleValidate}
-              disabled={validateMutation.isPending}
-            >
-              {validateMutation.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <CheckCircle className="h-4 w-4 mr-2" />
-              )}
-              Validate
-            </Button>
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowTestDialog(true)}
+              >
+                <Play className="h-4 w-4 mr-2" />
+                Test
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleValidate}
+                disabled={validateMutation.isPending}
+              >
+                {validateMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <CheckCircle className="h-4 w-4 mr-2" />
+                )}
+                Validate
+              </Button>
+            </>
           )}
           <label htmlFor="import-workflow">
             <Button variant="outline" size="sm" asChild>
@@ -597,6 +610,16 @@ export default function WorkflowBuilderPage() {
           isSaving={createMutation.isPending || updateMutation.isPending}
           onSave={handleSave}
           onCancel={() => setShowSaveDialog(false)}
+        />
+      )}
+
+      {/* Test Dialog */}
+      {workflowId && (
+        <TestWorkflowDialog
+          workflowId={workflowId}
+          workflowName={workflowName || 'Workflow'}
+          isOpen={showTestDialog}
+          onClose={() => setShowTestDialog(false)}
         />
       )}
     </div>

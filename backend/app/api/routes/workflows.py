@@ -5,15 +5,20 @@ Endpoints for creating, reading, updating, and deleting workflows.
 Workflows are stored in MongoDB and can be executed by the workflow engine.
 """
 
+import logging
+import json
 from typing import List, Dict, Any, Optional
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Query
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 from pydantic import BaseModel, Field
 
 from app.auth.dependencies import require_auth
 from app.utils.database import get_mongodb
+from app.utils.websocket import ws_manager
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
@@ -493,3 +498,548 @@ async def validate_workflow_endpoint(
         "errors": errors,
         "warnings": warnings
     }
+
+
+# Execution API Models
+class ExecuteWorkflowRequest(BaseModel):
+    """Request to execute a workflow"""
+    message: str = Field(..., description="User message to process")
+    context: Optional[Dict[str, Any]] = Field(default=None, description="Initial context variables")
+
+
+class WorkflowStepResult(BaseModel):
+    """Result of a single workflow step"""
+    node_id: str
+    node_type: str
+    status: str
+    output: Optional[str] = None
+    error: Optional[str] = None
+    duration_ms: int
+
+
+class ExecutionResponse(BaseModel):
+    """Response from workflow execution"""
+    execution_id: str
+    workflow_id: str
+    status: str
+    steps: List[WorkflowStepResult]
+    final_output: Optional[str] = None
+    error: Optional[str] = None
+    started_at: str
+    completed_at: str
+    duration_ms: int
+
+
+class ExecutionListItem(BaseModel):
+    """Summary of a workflow execution"""
+    execution_id: str
+    workflow_id: str
+    workflow_name: str
+    status: str
+    started_at: str
+    completed_at: str
+    duration_ms: int
+
+
+# Execution API Endpoints
+@router.post("/{workflow_id}/execute", response_model=ExecutionResponse)
+async def execute_workflow(
+    workflow_id: str,
+    request: ExecuteWorkflowRequest,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    Execute a workflow with the given message and context.
+
+    Returns execution results including all step outputs.
+    """
+    org_id = current_user.get("org_id")
+    user_id = current_user.get("user_id")
+
+    # Get workflow
+    try:
+        workflow = await db.workflows.find_one({
+            "_id": ObjectId(workflow_id),
+            "org_id": ObjectId(org_id)
+        })
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid workflow ID: {str(e)}"
+        )
+
+    if not workflow:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workflow not found"
+        )
+
+    if not workflow.get("enabled", True):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Workflow is disabled"
+        )
+
+    # Execute workflow
+    from app.workflows.executor import WorkflowExecutor
+
+    executor = WorkflowExecutor(db)
+    started_at = datetime.utcnow()
+
+    try:
+        result = await executor.execute(
+            workflow=workflow,
+            message=request.message,
+            context=request.context or {},
+            user_id=user_id
+        )
+
+        completed_at = datetime.utcnow()
+        duration_ms = int((completed_at - started_at).total_seconds() * 1000)
+
+        # Create execution record
+        execution_doc = {
+            "workflow_id": ObjectId(workflow_id),
+            "org_id": ObjectId(org_id),
+            "user_id": ObjectId(user_id) if user_id else None,
+            "status": result["status"],
+            "message": request.message,
+            "context": request.context or {},
+            "steps": result["steps"],
+            "final_output": result.get("final_output"),
+            "error": result.get("error"),
+            "started_at": started_at,
+            "completed_at": completed_at,
+            "duration_ms": duration_ms
+        }
+
+        # Convert datetime objects in steps for storage
+        for step in execution_doc["steps"]:
+            if "started_at" in step and hasattr(step["started_at"], "isoformat"):
+                step["started_at"] = step["started_at"].isoformat()
+            if "completed_at" in step and hasattr(step["completed_at"], "isoformat"):
+                step["completed_at"] = step["completed_at"].isoformat()
+
+        insert_result = await db.workflow_executions.insert_one(execution_doc)
+        execution_id = str(insert_result.inserted_id)
+
+        # Build response
+        return ExecutionResponse(
+            execution_id=execution_id,
+            workflow_id=workflow_id,
+            status=result["status"],
+            steps=[
+                WorkflowStepResult(
+                    node_id=step["node_id"],
+                    node_type=step["node_type"],
+                    status=step["status"],
+                    output=step.get("output"),
+                    error=step.get("error"),
+                    duration_ms=step.get("duration_ms", 0)
+                )
+                for step in result["steps"]
+            ],
+            final_output=result.get("final_output"),
+            error=result.get("error"),
+            started_at=started_at.isoformat(),
+            completed_at=completed_at.isoformat(),
+            duration_ms=duration_ms
+        )
+
+    except Exception as e:
+        completed_at = datetime.utcnow()
+        duration_ms = int((completed_at - started_at).total_seconds() * 1000)
+
+        # Store failed execution
+        execution_doc = {
+            "workflow_id": ObjectId(workflow_id),
+            "org_id": ObjectId(org_id),
+            "user_id": ObjectId(user_id) if user_id else None,
+            "status": "failed",
+            "message": request.message,
+            "context": request.context or {},
+            "steps": [],
+            "final_output": None,
+            "error": str(e),
+            "started_at": started_at,
+            "completed_at": completed_at,
+            "duration_ms": duration_ms
+        }
+
+        await db.workflow_executions.insert_one(execution_doc)
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Workflow execution failed: {str(e)}"
+        )
+
+
+@router.get("/{workflow_id}/executions", response_model=List[ExecutionListItem])
+async def list_workflow_executions(
+    workflow_id: str,
+    limit: int = 20,
+    skip: int = 0,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    List executions for a specific workflow.
+    """
+    org_id = current_user.get("org_id")
+
+    # Verify workflow exists and user has access
+    try:
+        workflow = await db.workflows.find_one({
+            "_id": ObjectId(workflow_id),
+            "org_id": ObjectId(org_id)
+        })
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid workflow ID: {str(e)}"
+        )
+
+    if not workflow:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workflow not found"
+        )
+
+    # Get executions
+    cursor = db.workflow_executions.find({
+        "workflow_id": ObjectId(workflow_id),
+        "org_id": ObjectId(org_id)
+    }).sort("started_at", -1).skip(skip).limit(limit)
+
+    executions = []
+    async for execution in cursor:
+        executions.append(ExecutionListItem(
+            execution_id=str(execution["_id"]),
+            workflow_id=workflow_id,
+            workflow_name=workflow["name"],
+            status=execution["status"],
+            started_at=execution["started_at"].isoformat() if hasattr(execution["started_at"], "isoformat") else str(execution["started_at"]),
+            completed_at=execution["completed_at"].isoformat() if hasattr(execution["completed_at"], "isoformat") else str(execution["completed_at"]),
+            duration_ms=execution.get("duration_ms", 0)
+        ))
+
+    return executions
+
+
+@router.get("/executions/{execution_id}", response_model=ExecutionResponse)
+async def get_execution(
+    execution_id: str,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    Get details of a specific execution.
+    """
+    org_id = current_user.get("org_id")
+
+    try:
+        execution = await db.workflow_executions.find_one({
+            "_id": ObjectId(execution_id),
+            "org_id": ObjectId(org_id)
+        })
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid execution ID: {str(e)}"
+        )
+
+    if not execution:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Execution not found"
+        )
+
+    return ExecutionResponse(
+        execution_id=execution_id,
+        workflow_id=str(execution["workflow_id"]),
+        status=execution["status"],
+        steps=[
+            WorkflowStepResult(
+                node_id=step["node_id"],
+                node_type=step["node_type"],
+                status=step["status"],
+                output=step.get("output"),
+                error=step.get("error"),
+                duration_ms=step.get("duration_ms", 0)
+            )
+            for step in execution.get("steps", [])
+        ],
+        final_output=execution.get("final_output"),
+        error=execution.get("error"),
+        started_at=execution["started_at"].isoformat() if hasattr(execution["started_at"], "isoformat") else str(execution["started_at"]),
+        completed_at=execution["completed_at"].isoformat() if hasattr(execution["completed_at"], "isoformat") else str(execution["completed_at"]),
+        duration_ms=execution.get("duration_ms", 0)
+    )
+
+
+# WebSocket endpoint for real-time workflow execution
+async def verify_workflow_websocket_token(token: str) -> Dict[str, Any]:
+    """Verify JWT token for workflow WebSocket."""
+    from app.auth.jwt_verification import get_jwks
+    from app.config import settings
+    from jose import jwt, JWTError
+
+    try:
+        jwks = await get_jwks()
+        unverified_header = jwt.get_unverified_header(token)
+        kid = unverified_header.get("kid")
+        alg = unverified_header.get("alg")
+
+        if not kid:
+            raise ValueError("Invalid token: missing kid")
+
+        supported_algs = {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"}
+        if not alg or alg not in supported_algs:
+            raise ValueError(f"Invalid token: unsupported alg '{alg}'")
+
+        key = None
+        for jwk in jwks.get("keys", []):
+            if jwk.get("kid") == kid:
+                key = jwk
+                break
+
+        if not key:
+            raise ValueError("Invalid token: key not found")
+
+        expected_aud = settings.LOGTO_AUDIENCE or settings.LOGTO_APP_ID
+        decode_options = {
+            "verify_signature": True,
+            "verify_exp": True,
+            "verify_iat": True,
+            "verify_at_hash": False,
+        }
+
+        if expected_aud:
+            payload = jwt.decode(token, key, algorithms=[alg], audience=expected_aud, options=decode_options)
+        else:
+            payload = jwt.decode(token, key, algorithms=[alg], options=decode_options)
+
+        return payload
+
+    except JWTError as e:
+        logger.warning(f"Workflow WebSocket JWT verification failed: {e}")
+        raise ValueError("Invalid token")
+
+
+@router.websocket("/{workflow_id}/execute/ws")
+async def execute_workflow_websocket(
+    websocket: WebSocket,
+    workflow_id: str,
+    token: str = Query(..., description="JWT token for authentication"),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    WebSocket endpoint for real-time workflow execution with step-by-step updates.
+
+    Protocol:
+    Client -> Server:
+    {
+        "message": "User message",
+        "context": {"key": "value"} (optional)
+    }
+
+    Server -> Client:
+    {"type": "execution_started", "execution_id": "..."}
+    {"type": "step_started", "node_id": "...", "node_type": "..."}
+    {"type": "step_completed", "node_id": "...", "status": "success", "output": "...", "duration_ms": ...}
+    {"type": "execution_completed", "status": "completed", "final_output": "...", "duration_ms": ...}
+    {"type": "error", "message": "..."}
+    """
+    # Verify authentication
+    try:
+        token_payload = await verify_workflow_websocket_token(token)
+        logto_user_id = token_payload.get("sub")
+
+        user = await db.users.find_one({"logto_user_id": logto_user_id})
+        if not user:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="User not found")
+            return
+
+        user["_id"] = str(user["_id"])
+        user["org_id"] = str(user["org_id"])
+        current_user = user
+
+    except Exception as e:
+        logger.warning(f"WebSocket auth failed: {e}")
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Authentication failed")
+        return
+
+    org_id = current_user.get("org_id")
+    user_id = current_user["_id"]
+
+    # Verify workflow access
+    try:
+        workflow = await db.workflows.find_one({
+            "_id": ObjectId(workflow_id),
+            "org_id": ObjectId(org_id)
+        })
+        if not workflow:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Workflow not found")
+            return
+    except Exception as e:
+        await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Server error")
+        return
+
+    # Accept connection
+    await ws_manager.connect(websocket, user_id)
+
+    try:
+        while True:
+            # Receive execution request
+            data = await websocket.receive_text()
+
+            try:
+                request_data = json.loads(data)
+            except json.JSONDecodeError:
+                await ws_manager.send_personal_message(
+                    {"type": "error", "message": "Invalid JSON"},
+                    websocket
+                )
+                continue
+
+            message = request_data.get("message", "")
+            context = request_data.get("context", {})
+
+            if not message:
+                await ws_manager.send_personal_message(
+                    {"type": "error", "message": "Message is required"},
+                    websocket
+                )
+                continue
+
+            # Start execution
+            from app.workflows.executor import WorkflowExecutor
+
+            execution_id = str(ObjectId())
+            started_at = datetime.utcnow()
+
+            await ws_manager.send_personal_message(
+                {"type": "execution_started", "execution_id": execution_id},
+                websocket
+            )
+
+            # Create streaming executor
+            executor = WorkflowExecutor(db)
+
+            try:
+                # Execute workflow with callbacks for real-time updates
+                nodes = workflow.get("nodes", [])
+                edges = workflow.get("edges", [])
+
+                execution_order = executor._build_execution_order(nodes, edges)
+
+                execution_state = {
+                    "context": {**context, "user_message": message},
+                    "outputs": {},
+                    "steps": []
+                }
+
+                all_steps = []
+
+                for node in execution_order:
+                    node_id = node["id"]
+                    node_type = node["type"]
+
+                    # Notify step started
+                    await ws_manager.send_personal_message(
+                        {"type": "step_started", "node_id": node_id, "node_type": node_type},
+                        websocket
+                    )
+
+                    # Execute step
+                    step_result = await executor._execute_node(
+                        node,
+                        execution_state,
+                        workflow,
+                        user_id
+                    )
+                    execution_state["steps"].append(step_result)
+                    all_steps.append(step_result)
+
+                    # Notify step completed
+                    await ws_manager.send_personal_message(
+                        {
+                            "type": "step_completed",
+                            "node_id": node_id,
+                            "node_type": node_type,
+                            "status": step_result["status"],
+                            "output": step_result.get("output"),
+                            "error": step_result.get("error"),
+                            "duration_ms": step_result.get("duration_ms", 0)
+                        },
+                        websocket
+                    )
+
+                # Determine final status
+                error_steps = [s for s in all_steps if s["status"] == "error"]
+                final_status = "failed" if error_steps else "completed"
+
+                # Get final output
+                final_output = None
+                for step in reversed(all_steps):
+                    if step.get("output"):
+                        final_output = step["output"]
+                        break
+
+                completed_at = datetime.utcnow()
+                duration_ms = int((completed_at - started_at).total_seconds() * 1000)
+
+                # Store execution in database
+                execution_doc = {
+                    "_id": ObjectId(execution_id),
+                    "workflow_id": ObjectId(workflow_id),
+                    "org_id": ObjectId(org_id),
+                    "user_id": ObjectId(user_id),
+                    "status": final_status,
+                    "steps": [
+                        {
+                            "node_id": s["node_id"],
+                            "node_type": s["node_type"],
+                            "status": s["status"],
+                            "output": s.get("output"),
+                            "error": s.get("error"),
+                            "duration_ms": s.get("duration_ms", 0)
+                        }
+                        for s in all_steps
+                    ],
+                    "final_output": final_output,
+                    "error": error_steps[0].get("error") if error_steps else None,
+                    "started_at": started_at,
+                    "completed_at": completed_at,
+                    "duration_ms": duration_ms
+                }
+                await db.workflow_executions.insert_one(execution_doc)
+
+                # Notify execution completed
+                await ws_manager.send_personal_message(
+                    {
+                        "type": "execution_completed",
+                        "execution_id": execution_id,
+                        "status": final_status,
+                        "final_output": final_output,
+                        "error": error_steps[0].get("error") if error_steps else None,
+                        "duration_ms": duration_ms
+                    },
+                    websocket
+                )
+
+            except Exception as e:
+                logger.error(f"Workflow execution error: {e}", exc_info=True)
+                await ws_manager.send_personal_message(
+                    {"type": "error", "message": str(e)},
+                    websocket
+                )
+
+    except WebSocketDisconnect:
+        logger.info(f"Workflow WebSocket disconnected for user {user_id}")
+        ws_manager.disconnect(websocket)
+
+    except Exception as e:
+        logger.error(f"Workflow WebSocket error: {e}", exc_info=True)
+        ws_manager.disconnect(websocket)

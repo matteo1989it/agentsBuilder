@@ -12,7 +12,11 @@ import {
   UpdateMCPServerRequest,
   MCPTool,
   MCPHealthResponse,
+  ExecuteWorkflowRequest,
+  WorkflowExecutionResponse,
+  WorkflowExecutionListItem,
 } from '@/types'
+import * as types from '@/types'
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
 
@@ -321,6 +325,38 @@ class ApiClient {
       {
         method: 'POST',
       }
+    )
+  }
+
+  // Workflow execution methods
+  async executeWorkflow(
+    workflowId: string,
+    data: ExecuteWorkflowRequest
+  ): Promise<WorkflowExecutionResponse> {
+    return this.request<WorkflowExecutionResponse>(
+      `/api/workflows/${workflowId}/execute`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    )
+  }
+
+  async getWorkflowExecutions(
+    workflowId: string,
+    limit = 20,
+    skip = 0
+  ): Promise<WorkflowExecutionListItem[]> {
+    return this.request<WorkflowExecutionListItem[]>(
+      `/api/workflows/${workflowId}/executions?limit=${limit}&skip=${skip}`
+    )
+  }
+
+  async getWorkflowExecution(
+    executionId: string
+  ): Promise<WorkflowExecutionResponse> {
+    return this.request<WorkflowExecutionResponse>(
+      `/api/workflows/executions/${executionId}`
     )
   }
 }

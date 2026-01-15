@@ -251,3 +251,41 @@ export interface WorkflowValidationResult {
   errors: string[]
   warnings: string[]
 }
+
+// Workflow Execution types
+export interface ExecuteWorkflowRequest {
+  message: string
+  context?: Record<string, any>
+}
+
+export interface WorkflowStepResult {
+  node_id: string
+  node_type: string
+  status: 'success' | 'error' | 'skipped'
+  output?: string
+  error?: string
+  started_at: string
+  completed_at: string
+  duration_ms: number
+}
+
+export interface WorkflowExecutionResponse {
+  execution_id: string
+  workflow_id: string
+  status: 'completed' | 'failed' | 'running'
+  steps: WorkflowStepResult[]
+  final_output?: string
+  error?: string
+  started_at: string
+  completed_at: string
+  duration_ms: number
+}
+
+export interface WorkflowExecutionListItem {
+  execution_id: string
+  workflow_id: string
+  status: 'completed' | 'failed' | 'running'
+  started_at: string
+  completed_at: string
+  duration_ms: number
+}
