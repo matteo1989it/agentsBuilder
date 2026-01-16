@@ -15,6 +15,12 @@ import {
   ExecuteWorkflowRequest,
   WorkflowExecutionResponse,
   WorkflowExecutionListItem,
+  ExecutionStats,
+  WorkflowStats,
+  RecentExecution,
+  ErrorLog,
+  ExecutionTrend,
+  NodeTypeStats,
 } from '@/types'
 import * as types from '@/types'
 
@@ -358,6 +364,40 @@ class ApiClient {
     return this.request<WorkflowExecutionResponse>(
       `/api/workflows/executions/${executionId}`
     )
+  }
+
+  // Monitoring endpoints
+  async getExecutionStats(): Promise<ExecutionStats> {
+    return this.request<ExecutionStats>('/api/monitoring/stats')
+  }
+
+  async getWorkflowStats(limit = 10): Promise<WorkflowStats[]> {
+    return this.request<WorkflowStats[]>(`/api/monitoring/workflows?limit=${limit}`)
+  }
+
+  async getRecentExecutions(
+    limit = 50,
+    status?: string,
+    workflowId?: string
+  ): Promise<RecentExecution[]> {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (status) params.append('status', status)
+    if (workflowId) params.append('workflow_id', workflowId)
+    return this.request<RecentExecution[]>(`/api/monitoring/executions?${params}`)
+  }
+
+  async getErrorLogs(limit = 50, workflowId?: string): Promise<ErrorLog[]> {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (workflowId) params.append('workflow_id', workflowId)
+    return this.request<ErrorLog[]>(`/api/monitoring/errors?${params}`)
+  }
+
+  async getExecutionTrends(days = 7): Promise<ExecutionTrend[]> {
+    return this.request<ExecutionTrend[]>(`/api/monitoring/trends?days=${days}`)
+  }
+
+  async getNodeTypeStats(): Promise<NodeTypeStats[]> {
+    return this.request<NodeTypeStats[]>('/api/monitoring/node-stats')
   }
 }
 

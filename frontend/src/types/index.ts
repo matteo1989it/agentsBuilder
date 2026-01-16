@@ -289,3 +289,64 @@ export interface WorkflowExecutionListItem {
   completed_at: string
   duration_ms: number
 }
+
+// Monitoring types
+export interface ExecutionStats {
+  total_executions: number
+  successful_executions: number
+  failed_executions: number
+  success_rate: number
+  avg_duration_ms: number
+  total_workflows: number
+  active_workflows: number
+  executions_today: number
+  executions_this_week: number
+}
+
+export interface WorkflowStats {
+  workflow_id: string
+  workflow_name: string
+  total_executions: number
+  successful_executions: number
+  failed_executions: number
+  success_rate: number
+  avg_duration_ms: number
+  last_execution?: string
+}
+
+export interface RecentExecution {
+  execution_id: string
+  workflow_id: string
+  workflow_name: string
+  status: string
+  duration_ms: number
+  steps_count: number
+  error?: string
+  started_at: string
+  completed_at: string
+}
+
+export interface ErrorLog {
+  execution_id: string
+  workflow_id: string
+  workflow_name: string
+  node_id?: string
+  node_type?: string
+  error_message: string
+  timestamp: string
+}
+
+export interface ExecutionTrend {
+  date: string
+  total: number
+  successful: number
+  failed: number
+}
+
+export interface NodeTypeStats {
+  node_type: string
+  total_executions: number
+  successful: number
+  failed: number
+  avg_duration_ms: number
+}

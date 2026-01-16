@@ -12,6 +12,7 @@ import {
   Database,
   MessageSquare,
   Server,
+  Activity,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/lib/auth/auth-context'
@@ -22,6 +23,7 @@ const navigation = [
   { name: 'Agents', href: '/dashboard/agents', icon: Bot },
   { name: 'Workflows', href: '/dashboard/workflows', icon: Workflow },
   { name: 'MCP Servers', href: '/dashboard/mcp', icon: Server },
+  { name: 'Monitoring', href: '/dashboard/monitoring', icon: Activity },
   { name: 'Documents', href: '/dashboard/documents', icon: FileText },
   { name: 'Variables', href: '/dashboard/variables', icon: Database },
   { name: 'Settings', href: '/dashboard/settings', icon: Settings },
