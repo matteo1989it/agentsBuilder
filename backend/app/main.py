@@ -14,6 +14,7 @@ from app.config import settings
 from app.utils.logging import setup_logging
 from app.utils.database import connect_to_databases, close_database_connections
 from app.api.routes import users, agents, variables, chat, documents, search, mcp_servers, workflows, monitoring
+from app.middleware.rate_limit import RateLimitMiddleware
 
 # Setup logging
 setup_logging()
@@ -72,6 +73,10 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["*"],
 )
+
+# Rate limiting middleware
+app.add_middleware(RateLimitMiddleware)
+logger.info(f"Rate limiting enabled: {settings.RATE_LIMIT_PER_MINUTE} requests/minute")
 
 
 # Exception handlers

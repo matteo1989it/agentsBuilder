@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { PromptEditor } from '@/components/editor/prompt-editor'
+import { MCPToolSelector } from '@/components/agent/mcp-tool-selector'
 import { Badge } from '@/components/ui/badge'
 import { apiClient } from '@/lib/api'
 import type { CreateAgentRequest, ModelConfig, ToolConfig } from '@/types'
@@ -356,29 +357,15 @@ Guidelines:
             <CardHeader>
               <CardTitle>Tools & MCP Servers</CardTitle>
               <CardDescription>
-                Connect external tools and MCP servers to extend agent capabilities
+                Connect external tools and MCP servers to extend agent capabilities.
+                Tools allow your agent to perform actions and retrieve data.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              {tools.length === 0 ? (
-                <div className="text-center py-12">
-                  <p className="text-muted-foreground mb-4">
-                    No tools configured yet
-                  </p>
-                  <p className="text-sm text-muted-foreground">
-                    Tools configuration UI coming soon. For now, agents can be created without tools.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {tools.map((tool, index) => (
-                    <div key={index} className="p-4 border rounded-lg">
-                      <p className="font-medium">{tool.name}</p>
-                      <p className="text-sm text-muted-foreground">{tool.type}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <MCPToolSelector
+                selectedTools={tools}
+                onToolsChange={setTools}
+              />
             </CardContent>
           </Card>
         </TabsContent>

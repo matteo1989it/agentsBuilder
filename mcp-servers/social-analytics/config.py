@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     def bang_headers(self) -> dict:
         """Get headers for Bang API requests."""
         return {
-            "Authorization": f"Bearer {self.BANG_API_KEY}",
+            "x-api-key": f"{self.BANG_API_KEY}",
             "Content-Type": "application/json"
         }
 

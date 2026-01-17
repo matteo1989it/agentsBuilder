@@ -48,6 +48,7 @@ from app.utils.websocket import ws_manager
 from app.utils.database import get_mongodb
 from app.auth.jwt_verification import verify_token
 from app.config import settings
+from app.middleware.rate_limit import websocket_rate_limiter
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +220,15 @@ async def chat_websocket(
         return
 
     user_id = current_user["_id"]
+    client_id = f"user:{user_id}"
+
+    # Check WebSocket connection rate limit
+    if not websocket_rate_limiter.can_connect(client_id):
+        await websocket.close(
+            code=status.WS_1008_POLICY_VIOLATION,
+            reason="Too many connections"
+        )
+        return
 
     # Verify agent access
     try:
@@ -243,8 +253,9 @@ async def chat_websocket(
         await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Server error")
         return
 
-    # Accept connection
+    # Accept connection and register with rate limiter
     await ws_manager.connect(websocket, user_id)
+    websocket_rate_limiter.register_connection(client_id)
 
     # Initialize runtime
     runtime = AgentRuntime(db)
@@ -273,6 +284,14 @@ async def chat_websocket(
             if not user_message:
                 await ws_manager.send_personal_message(
                     {"type": "error", "message": "Message is required"},
+                    websocket
+                )
+                continue
+
+            # Check message rate limit
+            if not websocket_rate_limiter.can_send_message(client_id):
+                await ws_manager.send_personal_message(
+                    {"type": "error", "message": "Rate limit exceeded. Please slow down."},
                     websocket
                 )
                 continue
@@ -372,7 +391,9 @@ async def chat_websocket(
         code = getattr(e, "code", None)
         logger.info(f"WebSocket disconnected for user {user_id}. code={code}")
         ws_manager.disconnect(websocket)
+        websocket_rate_limiter.unregister_connection(client_id)
 
     except Exception as e:
         logger.error(f"WebSocket error: {e}", exc_info=True)
         ws_manager.disconnect(websocket)
+        websocket_rate_limiter.unregister_connection(client_id)

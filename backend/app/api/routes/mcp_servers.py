@@ -44,19 +44,18 @@ class MCPServerUpdate(BaseModel):
 
 class MCPServerResponse(BaseModel):
     """Response model for MCP server."""
-    id: str = Field(..., alias="_id")
+    id: str = Field(..., validation_alias="_id", serialization_alias="_id")
     org_id: str
     name: str
     description: str
     url: str
     timeout: int
-    headers: Optional[Dict[str, str]]
+    headers: Optional[Dict[str, str]] = None
     enabled: bool
     created_at: str
     updated_at: str
 
-    class Config:
-        populate_by_name = True
+    model_config = {"populate_by_name": True, "by_alias": True}
 
 
 class MCPToolResponse(BaseModel):
@@ -87,7 +86,7 @@ async def list_mcp_servers(
     if not org_id:
         raise HTTPException(status_code=400, detail="User not associated with an organization")
 
-    cursor = db.mcp_servers.find({"org_id": org_id})
+    cursor = db.mcp_servers.find({"org_id": ObjectId(org_id)})
     servers = []
     async for server in cursor:
         server["_id"] = str(server["_id"])
