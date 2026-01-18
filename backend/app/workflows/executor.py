@@ -301,19 +301,36 @@ class WorkflowExecutor:
                 interpolated_params[key] = value
 
         # Create MCP client and call tool
-        from app.mcp.client import MCPClient, MCPServerConfig
+        from app.mcp.client import MCPClient
+        from app.mcp.models import MCPServerConfig
         import json
 
-        config = MCPServerConfig(
-            url=server["url"],
-            timeout=server.get("timeout", 30),
-            headers=server.get("headers")
-        )
+        # Build config based on transport type
+        transport = server.get("transport", "http")
+        config_data = {"name": server["name"]}
+
+        if transport == "stdio":
+            config_data["transport"] = "stdio"
+            config_data["command"] = server.get("command")
+            config_data["args"] = server.get("args", [])
+            if server.get("env"):
+                config_data["env"] = server["env"]
+            if server.get("cwd"):
+                config_data["cwd"] = server["cwd"]
+        else:  # http
+            config_data["transport"] = "http"
+            config_data["url"] = server.get("url")
+            config_data["timeout"] = server.get("timeout", 30)
+            if server.get("headers"):
+                config_data["headers"] = server["headers"]
+
+        config = MCPServerConfig(**config_data)
         client = MCPClient(config)
 
         try:
             logger.info(f"Calling MCP tool: {tool_name} with params: {interpolated_params}")
             result = await client.call_tool(tool_name, interpolated_params)
+            await client.close()
 
             # Format result as string
             if isinstance(result, dict):
@@ -327,6 +344,7 @@ class WorkflowExecutor:
                 return str(result)
 
         except Exception as e:
+            await client.close()
             logger.error(f"MCP tool {tool_name} failed: {e}")
             raise ValueError(f"MCP tool execution failed: {e}")
 

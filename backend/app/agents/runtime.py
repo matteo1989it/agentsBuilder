@@ -22,7 +22,8 @@ from app.agents.providers import get_model_provider, stream_chat_response, get_c
 from app.variables.service import VariableService
 from app.variables.interpolation import VariableInterpolator
 from app.models.conversation import Message
-from app.mcp.client import mcp_manager, MCPServerConfig, MCPClient
+from app.mcp.client import mcp_manager, MCPClient
+from app.mcp.models import MCPServerConfig
 from app.rag.service import get_rag_service
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,10 @@ class AgentRuntime:
         """
         Initialize MCP tools for an agent.
 
+        Supports both STDIO and HTTP transport types:
+        - STDIO: Spawns subprocess using command/args/env/cwd
+        - HTTP: Connects to remote server using url/headers/timeout
+
         Args:
             agent: Agent document from MongoDB
 
@@ -77,17 +82,45 @@ class AgentRuntime:
             server_config_dict = tool_config.get("config", {})
 
             try:
+                # Build MCPServerConfig from stored config
+                # The config may have either STDIO or HTTP fields
+                config_data = {"name": tool_name}
+
+                # Check for STDIO transport (command-based)
+                if "command" in server_config_dict:
+                    config_data["transport"] = "stdio"
+                    config_data["command"] = server_config_dict.get("command")
+                    config_data["args"] = server_config_dict.get("args", [])
+                    if "env" in server_config_dict:
+                        config_data["env"] = server_config_dict["env"]
+                    if "cwd" in server_config_dict:
+                        config_data["cwd"] = server_config_dict["cwd"]
+                # Check for HTTP transport (url-based)
+                elif "url" in server_config_dict:
+                    config_data["transport"] = "http"
+                    config_data["url"] = server_config_dict.get("url")
+                    if "headers" in server_config_dict:
+                        config_data["headers"] = server_config_dict["headers"]
+                    if "timeout" in server_config_dict:
+                        config_data["timeout"] = server_config_dict["timeout"]
+                else:
+                    logger.error(f"Invalid MCP config for '{tool_name}': missing 'command' or 'url'")
+                    continue
+
+                # Create server config
+                server_config = MCPServerConfig(**config_data)
+
                 # Get or create MCP client
-                server_config = MCPServerConfig(**server_config_dict)
                 mcp_client = mcp_manager.get_client(tool_name, server_config)
 
                 # Discover tools from server
                 mcp_tools = await mcp_client.discover_tools()
-                logger.info(f"Discovered {len(mcp_tools)} tools from MCP server: {tool_name}")
+                logger.info(f"Discovered {len(mcp_tools)} tools from MCP server: {tool_name} ({server_config.transport})")
 
                 # Create LangChain tools for each MCP tool
                 for mcp_tool in mcp_tools:
                     # Create async function that calls the MCP tool
+                    # Use default args to capture current values in closure
                     async def call_mcp_tool(
                         client=mcp_client,
                         tool_name=mcp_tool.name,
@@ -95,13 +128,10 @@ class AgentRuntime:
                     ):
                         """Call MCP tool with parameters."""
                         result = await client.call_tool(tool_name, kwargs)
-                        return result.get("data", result)
-
-                    # Build parameter schema for LangChain
-                    required_params = [
-                        name for name, param in mcp_tool.parameters.items()
-                        if param.required
-                    ]
+                        # Handle different result formats
+                        if isinstance(result, dict):
+                            return result.get("data", result)
+                        return result
 
                     # Create StructuredTool
                     langchain_tool = StructuredTool.from_function(
