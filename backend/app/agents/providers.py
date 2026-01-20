@@ -27,7 +27,8 @@ def get_model_provider(
     model: str,
     temperature: float = 0.7,
     max_tokens: Optional[int] = None,
-    streaming: bool = True
+    streaming: bool = True,
+    credentials: Optional[Dict[str, Any]] = None
 ) -> BaseChatModel:
     """
     Get LLM model provider instance.
@@ -38,6 +39,7 @@ def get_model_provider(
         temperature: Sampling temperature (0.0 to 2.0)
         max_tokens: Maximum tokens to generate
         streaming: Enable streaming mode
+        credentials: Optional org-specific credentials to override defaults
 
     Returns:
         LangChain chat model instance
@@ -53,11 +55,11 @@ def get_model_provider(
     logger.info(f"Initializing {provider} provider with model: {model}")
 
     if provider == "openai":
-        return _get_openai_model(model, temperature, max_tokens, streaming)
+        return _get_openai_model(model, temperature, max_tokens, streaming, credentials)
     elif provider == "anthropic":
-        return _get_anthropic_model(model, temperature, max_tokens, streaming)
+        return _get_anthropic_model(model, temperature, max_tokens, streaming, credentials)
     elif provider == "ollama":
-        return _get_ollama_model(model, temperature, max_tokens, streaming)
+        return _get_ollama_model(model, temperature, max_tokens, streaming, credentials)
     else:
         raise ValueError(
             f"Unsupported provider: {provider}. "
@@ -69,7 +71,8 @@ def _get_openai_model(
     model: str,
     temperature: float,
     max_tokens: Optional[int],
-    streaming: bool
+    streaming: bool,
+    credentials: Optional[Dict[str, Any]] = None
 ) -> ChatOpenAI:
     """
     Get OpenAI model instance.
@@ -79,15 +82,19 @@ def _get_openai_model(
         temperature: Sampling temperature
         max_tokens: Maximum tokens to generate
         streaming: Enable streaming
+        credentials: Optional org-specific credentials
 
     Returns:
         ChatOpenAI instance
     """
+    # Use org credentials if provided, otherwise fall back to environment
+    api_key = (credentials or {}).get("api_key") or settings.OPENAI_API_KEY
+
     kwargs = {
         "model": model,
         "temperature": temperature,
         "streaming": streaming,
-        "api_key": settings.OPENAI_API_KEY,
+        "api_key": api_key,
     }
 
     if max_tokens:
@@ -100,7 +107,8 @@ def _get_anthropic_model(
     model: str,
     temperature: float,
     max_tokens: Optional[int],
-    streaming: bool
+    streaming: bool,
+    credentials: Optional[Dict[str, Any]] = None
 ) -> ChatAnthropic:
     """
     Get Anthropic model instance.
@@ -110,15 +118,19 @@ def _get_anthropic_model(
         temperature: Sampling temperature
         max_tokens: Maximum tokens to generate
         streaming: Enable streaming
+        credentials: Optional org-specific credentials
 
     Returns:
         ChatAnthropic instance
     """
+    # Use org credentials if provided, otherwise fall back to environment
+    api_key = (credentials or {}).get("api_key") or settings.ANTHROPIC_API_KEY
+
     kwargs = {
         "model": model,
         "temperature": temperature,
         "streaming": streaming,
-        "anthropic_api_key": settings.ANTHROPIC_API_KEY,
+        "anthropic_api_key": api_key,
     }
 
     if max_tokens:
@@ -134,7 +146,8 @@ def _get_ollama_model(
     model: str,
     temperature: float,
     max_tokens: Optional[int],
-    streaming: bool
+    streaming: bool,
+    credentials: Optional[Dict[str, Any]] = None
 ) -> ChatOllama:
     """
     Get Ollama model instance.
@@ -144,14 +157,18 @@ def _get_ollama_model(
         temperature: Sampling temperature
         max_tokens: Maximum tokens to generate
         streaming: Enable streaming
+        credentials: Optional org-specific credentials
 
     Returns:
         ChatOllama instance
     """
+    # Use org credentials if provided, otherwise fall back to environment
+    base_url = (credentials or {}).get("base_url") or settings.OLLAMA_BASE_URL
+
     kwargs = {
         "model": model,
         "temperature": temperature,
-        "base_url": settings.OLLAMA_BASE_URL,
+        "base_url": base_url,
     }
 
     if max_tokens:

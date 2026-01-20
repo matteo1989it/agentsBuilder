@@ -99,14 +99,24 @@ export interface VariableScope {
 }
 
 // MCP Server types
+export type MCPTransportType = 'http' | 'stdio'
+
 export interface MCPServer {
   _id: string
   org_id: string
   name: string
   description: string
-  url: string
-  timeout: number
+  transport: MCPTransportType
+  // HTTP transport fields
+  url?: string
   headers?: Record<string, string>
+  timeout: number
+  // STDIO transport fields
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cwd?: string
+  // Common fields
   enabled: boolean
   created_at: string
   updated_at: string
@@ -115,19 +125,49 @@ export interface MCPServer {
 export interface CreateMCPServerRequest {
   name: string
   description: string
-  url: string
-  timeout?: number
+  transport?: MCPTransportType
+  // HTTP transport fields
+  url?: string
   headers?: Record<string, string>
+  timeout?: number
+  // STDIO transport fields
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cwd?: string
+  // Common fields
   enabled?: boolean
 }
 
 export interface UpdateMCPServerRequest {
   name?: string
   description?: string
+  transport?: MCPTransportType
+  // HTTP transport fields
   url?: string
-  timeout?: number
   headers?: Record<string, string>
+  timeout?: number
+  // STDIO transport fields
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cwd?: string
+  // Common fields
   enabled?: boolean
+}
+
+// Advanced MCP configuration for JSON input
+export interface MCPAdvancedConfig {
+  type?: 'streamable' | 'sse' | 'stdio'
+  // HTTP/Streamable fields
+  url?: string
+  headers?: Record<string, string>
+  timeout?: number
+  // STDIO fields
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  cwd?: string
 }
 
 export interface MCPTool {
@@ -349,4 +389,46 @@ export interface NodeTypeStats {
   successful: number
   failed: number
   avg_duration_ms: number
+}
+
+// Provider Settings types
+export interface ProviderCredential {
+  api_key?: string
+  base_url?: string
+  enabled: boolean
+  configured: boolean
+  from_env: boolean
+}
+
+export interface ProviderCredentials {
+  openai: ProviderCredential
+  anthropic: ProviderCredential
+  ollama: ProviderCredential
+}
+
+export interface ProviderCredentialUpdate {
+  api_key?: string
+  base_url?: string
+  enabled: boolean
+}
+
+export interface ProviderCredentialsUpdate {
+  openai?: ProviderCredentialUpdate
+  anthropic?: ProviderCredentialUpdate
+  ollama?: ProviderCredentialUpdate
+}
+
+export interface AvailableProvider {
+  id: string
+  name: string
+  enabled: boolean
+  configured: boolean
+}
+
+export interface ModelInfo {
+  id: string
+  name: string
+  provider: string
+  context_length?: number
+  description?: string
 }

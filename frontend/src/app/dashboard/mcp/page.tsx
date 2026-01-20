@@ -5,21 +5,25 @@
  *
  * Features:
  * - List all MCP servers
- * - Create new servers
+ * - Create new servers (Simple or Advanced JSON config)
  * - Edit/delete servers
  * - View server tools
  * - Health check monitoring
+ * - Support for both HTTP and STDIO transports
  */
 
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, Search, Server, Trash2, Pencil, Loader2, Activity, RefreshCw, Settings } from 'lucide-react'
+import { Plus, Search, Server, Trash2, Loader2, Activity, Settings, Code, Globe, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
+import { Label } from '@/components/ui/label'
 import { apiClient } from '@/lib/api'
-import type { MCPServer, MCPTool } from '@/types'
+import type { MCPServer, MCPTool, CreateMCPServerRequest, MCPTransportType, MCPAdvancedConfig } from '@/types'
 
 export default function MCPServersPage() {
   const [searchQuery, setSearchQuery] = useState('')
@@ -187,17 +191,32 @@ export default function MCPServersPage() {
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">
             MCP (Model Context Protocol) servers provide external tools that your agents can use
-            during conversations. Examples include:
+            during conversations. This platform supports two transport types:
           </p>
-          <ul className="text-sm text-muted-foreground space-y-2 list-disc list-inside">
-            <li>Social media analytics (Instagram, Facebook, Twitter)</li>
-            <li>Database queries and operations</li>
-            <li>File system operations</li>
-            <li>API integrations (Weather, Maps, etc.)</li>
-            <li>Custom business logic and workflows</li>
-          </ul>
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="border rounded-lg p-4">
+              <div className="flex items-center gap-2 mb-2">
+                <Globe className="h-5 w-5 text-blue-500" />
+                <h4 className="font-semibold">HTTP Transport</h4>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Connect to remote MCP servers via HTTP/SSE. Ideal for shared servers,
+                cloud deployments, and existing MCP services.
+              </p>
+            </div>
+            <div className="border rounded-lg p-4">
+              <div className="flex items-center gap-2 mb-2">
+                <Terminal className="h-5 w-5 text-green-500" />
+                <h4 className="font-semibold">STDIO Transport</h4>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Spawn local MCP servers as subprocesses. Ideal for local tools,
+                custom scripts, and development environments.
+              </p>
+            </div>
+          </div>
           <p className="text-sm text-muted-foreground">
-            Each MCP server exposes tools that agents can discover and use automatically.
+            Use the &quot;Advanced JSON&quot; mode to configure servers with full MCP-compliant settings.
           </p>
         </CardContent>
       </Card>
@@ -246,6 +265,10 @@ function MCPServerCard({
     }
   }
 
+  // Determine transport type (handle legacy servers without transport field)
+  const transport = server.transport || (server.url ? 'http' : 'stdio')
+  const isHttp = transport === 'http'
+
   return (
     <Card className="hover:shadow-md transition-shadow">
       <CardHeader className="flex flex-row items-start justify-between space-y-0">
@@ -254,6 +277,13 @@ function MCPServerCard({
           <div className="flex gap-2 flex-wrap">
             <Badge variant={server.enabled ? 'default' : 'secondary'} className="text-xs">
               {server.enabled ? 'Enabled' : 'Disabled'}
+            </Badge>
+            <Badge variant="outline" className="text-xs">
+              {isHttp ? (
+                <><Globe className="h-3 w-3 mr-1" /> HTTP</>
+              ) : (
+                <><Terminal className="h-3 w-3 mr-1" /> STDIO</>
+              )}
             </Badge>
             {healthStatus !== 'unknown' && (
               <Badge
@@ -270,8 +300,8 @@ function MCPServerCard({
         <p className="text-sm text-muted-foreground line-clamp-2 mb-4">
           {server.description}
         </p>
-        <p className="text-xs text-muted-foreground mb-4">
-          URL: {server.url}
+        <p className="text-xs text-muted-foreground mb-4 font-mono truncate">
+          {isHttp ? server.url : `${server.command} ${server.args?.join(' ') || ''}`}
         </p>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" size="sm" onClick={onViewTools}>
@@ -315,14 +345,41 @@ function CreateMCPServerDialog({
   onClose: () => void
   onSuccess: () => void
 }) {
+  const [configMode, setConfigMode] = useState<'simple' | 'advanced'>('simple')
+  const [transport, setTransport] = useState<MCPTransportType>('http')
+
+  // Simple mode fields
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  // HTTP fields
   const [url, setUrl] = useState('')
   const [timeout, setTimeout] = useState('30')
+  const [headers, setHeaders] = useState('')
+  // STDIO fields
+  const [command, setCommand] = useState('')
+  const [args, setArgs] = useState('')
+  const [env, setEnv] = useState('')
+  const [cwd, setCwd] = useState('')
+
+  // Advanced mode
+  const [advancedJson, setAdvancedJson] = useState(
+    JSON.stringify(
+      {
+        "type": "streamable",
+        "url": "https://example.com/mcp",
+        "headers": {
+          "X-API-KEY": "your-api-key"
+        }
+      },
+      null,
+      2
+    )
+  )
+
   const [error, setError] = useState<string | null>(null)
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => apiClient.createMCPServer(data),
+    mutationFn: (data: CreateMCPServerRequest) => apiClient.createMCPServer(data),
     onSuccess: () => {
       onSuccess()
     },
@@ -331,85 +388,378 @@ function CreateMCPServerDialog({
     },
   })
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmitSimple = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
 
-    if (!name || !description || !url) {
-      setError('All fields are required')
+    if (!name || !description) {
+      setError('Name and description are required')
       return
     }
 
-    await createMutation.mutateAsync({
+    const data: CreateMCPServerRequest = {
       name,
       description,
-      url,
-      timeout: parseInt(timeout),
+      transport,
       enabled: true,
-    })
+    }
+
+    if (transport === 'http') {
+      if (!url) {
+        setError('URL is required for HTTP transport')
+        return
+      }
+      data.url = url
+      data.timeout = parseInt(timeout)
+      if (headers.trim()) {
+        try {
+          data.headers = JSON.parse(headers)
+        } catch (e) {
+          setError('Invalid headers JSON format')
+          return
+        }
+      }
+    } else {
+      if (!command) {
+        setError('Command is required for STDIO transport')
+        return
+      }
+      data.command = command
+      if (args.trim()) {
+        data.args = args.split(' ').filter(a => a.trim())
+      }
+      if (env.trim()) {
+        try {
+          data.env = JSON.parse(env)
+        } catch (e) {
+          setError('Invalid environment variables JSON format')
+          return
+        }
+      }
+      if (cwd.trim()) {
+        data.cwd = cwd
+      }
+    }
+
+    await createMutation.mutateAsync(data)
+  }
+
+  const handleSubmitAdvanced = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError(null)
+
+    if (!name || !description) {
+      setError('Name and description are required')
+      return
+    }
+
+    let config: MCPAdvancedConfig
+    try {
+      config = JSON.parse(advancedJson)
+    } catch (e) {
+      setError('Invalid JSON configuration')
+      return
+    }
+
+    // Build request from advanced config
+    const data: CreateMCPServerRequest = {
+      name,
+      description,
+      enabled: true,
+    }
+
+    // Determine transport from config type
+    const configType = config.type || 'streamable'
+    if (configType === 'stdio') {
+      data.transport = 'stdio'
+      data.command = config.command
+      data.args = config.args
+      data.env = config.env
+      data.cwd = config.cwd
+    } else {
+      // streamable or sse -> http transport
+      data.transport = 'http'
+      data.url = config.url
+      data.headers = config.headers
+      data.timeout = config.timeout || 30
+    }
+
+    await createMutation.mutateAsync(data)
+  }
+
+  const exampleConfigs = {
+    streamable: {
+      type: "streamable",
+      url: "https://example.com/mcp",
+      headers: {
+        "X-API-KEY": "your-api-key"
+      }
+    },
+    sse: {
+      type: "sse",
+      url: "http://localhost:8001/sse",
+      headers: {}
+    },
+    stdio: {
+      type: "stdio",
+      command: "python",
+      args: ["mcp_server.py"],
+      env: {
+        "API_KEY": "your-key"
+      }
+    }
   }
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-      <Card className="max-w-md w-full">
+      <Card className="max-w-2xl w-full max-h-[90vh] overflow-y-auto">
         <CardHeader>
           <CardTitle>Add MCP Server</CardTitle>
+          <CardDescription>
+            Configure a new MCP server to extend your agents with external tools
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Name and Description - always shown */}
+          <div className="space-y-4 mb-6">
             <div>
-              <label className="text-sm font-medium">Name</label>
+              <Label htmlFor="name">Server Name</Label>
               <Input
+                id="name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g., Social Analytics Server"
               />
             </div>
             <div>
-              <label className="text-sm font-medium">Description</label>
+              <Label htmlFor="description">Description</Label>
               <Input
+                id="description"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Provides Instagram and Facebook analytics"
               />
             </div>
-            <div>
-              <label className="text-sm font-medium">URL</label>
-              <Input
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="http://mcp-server:8000"
-              />
-            </div>
-            <div>
-              <label className="text-sm font-medium">Timeout (seconds)</label>
-              <Input
-                type="number"
-                value={timeout}
-                onChange={(e) => setTimeout(e.target.value)}
-                min="5"
-                max="300"
-              />
-            </div>
-            {error && (
-              <p className="text-sm text-destructive">{error}</p>
-            )}
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={onClose}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={createMutation.isPending}>
-                {createMutation.isPending ? (
+          </div>
+
+          {/* Configuration Mode Tabs */}
+          <Tabs value={configMode} onValueChange={(v) => setConfigMode(v as 'simple' | 'advanced')}>
+            <TabsList className="grid w-full grid-cols-2 mb-4">
+              <TabsTrigger value="simple">
+                <Settings className="h-4 w-4 mr-2" />
+                Simple
+              </TabsTrigger>
+              <TabsTrigger value="advanced">
+                <Code className="h-4 w-4 mr-2" />
+                Advanced JSON
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="simple">
+              <form onSubmit={handleSubmitSimple} className="space-y-4">
+                {/* Transport Type Selection */}
+                <div>
+                  <Label>Transport Type</Label>
+                  <div className="grid grid-cols-2 gap-4 mt-2">
+                    <Button
+                      type="button"
+                      variant={transport === 'http' ? 'default' : 'outline'}
+                      className="h-auto py-4 flex flex-col items-center"
+                      onClick={() => setTransport('http')}
+                    >
+                      <Globe className="h-6 w-6 mb-2" />
+                      <span className="font-semibold">HTTP</span>
+                      <span className="text-xs text-muted-foreground">Remote server</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={transport === 'stdio' ? 'default' : 'outline'}
+                      className="h-auto py-4 flex flex-col items-center"
+                      onClick={() => setTransport('stdio')}
+                    >
+                      <Terminal className="h-6 w-6 mb-2" />
+                      <span className="font-semibold">STDIO</span>
+                      <span className="text-xs text-muted-foreground">Local process</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {/* HTTP Fields */}
+                {transport === 'http' && (
                   <>
-                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    Creating...
+                    <div>
+                      <Label htmlFor="url">Server URL</Label>
+                      <Input
+                        id="url"
+                        value={url}
+                        onChange={(e) => setUrl(e.target.value)}
+                        placeholder="https://example.com/mcp"
+                      />
+                      <p className="text-xs text-muted-foreground mt-1">
+                        The MCP server endpoint (supports streamable HTTP and SSE)
+                      </p>
+                    </div>
+                    <div>
+                      <Label htmlFor="timeout">Timeout (seconds)</Label>
+                      <Input
+                        id="timeout"
+                        type="number"
+                        value={timeout}
+                        onChange={(e) => setTimeout(e.target.value)}
+                        min="5"
+                        max="300"
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="headers">Headers (JSON, optional)</Label>
+                      <Textarea
+                        id="headers"
+                        value={headers}
+                        onChange={(e) => setHeaders(e.target.value)}
+                        placeholder='{"X-API-KEY": "your-api-key"}'
+                        className="font-mono text-sm"
+                        rows={3}
+                      />
+                    </div>
                   </>
-                ) : (
-                  'Create Server'
                 )}
-              </Button>
-            </div>
-          </form>
+
+                {/* STDIO Fields */}
+                {transport === 'stdio' && (
+                  <>
+                    <div>
+                      <Label htmlFor="command">Command</Label>
+                      <Input
+                        id="command"
+                        value={command}
+                        onChange={(e) => setCommand(e.target.value)}
+                        placeholder="python"
+                      />
+                      <p className="text-xs text-muted-foreground mt-1">
+                        The executable to run (e.g., python, node, npx)
+                      </p>
+                    </div>
+                    <div>
+                      <Label htmlFor="args">Arguments (space-separated)</Label>
+                      <Input
+                        id="args"
+                        value={args}
+                        onChange={(e) => setArgs(e.target.value)}
+                        placeholder="mcp_server.py --port 8000"
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="env">Environment Variables (JSON, optional)</Label>
+                      <Textarea
+                        id="env"
+                        value={env}
+                        onChange={(e) => setEnv(e.target.value)}
+                        placeholder='{"API_KEY": "your-key", "DEBUG": "true"}'
+                        className="font-mono text-sm"
+                        rows={3}
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="cwd">Working Directory (optional)</Label>
+                      <Input
+                        id="cwd"
+                        value={cwd}
+                        onChange={(e) => setCwd(e.target.value)}
+                        placeholder="/path/to/mcp-server"
+                      />
+                    </div>
+                  </>
+                )}
+
+                {error && (
+                  <p className="text-sm text-destructive">{error}</p>
+                )}
+                <div className="flex justify-end gap-2 pt-4">
+                  <Button type="button" variant="outline" onClick={onClose}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={createMutation.isPending}>
+                    {createMutation.isPending ? (
+                      <>
+                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                        Creating...
+                      </>
+                    ) : (
+                      'Create Server'
+                    )}
+                  </Button>
+                </div>
+              </form>
+            </TabsContent>
+
+            <TabsContent value="advanced">
+              <form onSubmit={handleSubmitAdvanced} className="space-y-4">
+                <div>
+                  <Label htmlFor="advanced-json">MCP Configuration (JSON)</Label>
+                  <Textarea
+                    id="advanced-json"
+                    value={advancedJson}
+                    onChange={(e) => setAdvancedJson(e.target.value)}
+                    className="font-mono text-sm"
+                    rows={12}
+                  />
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Full MCP-compliant configuration in JSON format
+                  </p>
+                </div>
+
+                {/* Example Configs */}
+                <div>
+                  <Label className="text-xs text-muted-foreground">Load Example:</Label>
+                  <div className="flex gap-2 mt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setAdvancedJson(JSON.stringify(exampleConfigs.streamable, null, 2))}
+                    >
+                      Streamable HTTP
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setAdvancedJson(JSON.stringify(exampleConfigs.sse, null, 2))}
+                    >
+                      SSE
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setAdvancedJson(JSON.stringify(exampleConfigs.stdio, null, 2))}
+                    >
+                      STDIO
+                    </Button>
+                  </div>
+                </div>
+
+                {error && (
+                  <p className="text-sm text-destructive">{error}</p>
+                )}
+                <div className="flex justify-end gap-2 pt-4">
+                  <Button type="button" variant="outline" onClick={onClose}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={createMutation.isPending}>
+                    {createMutation.isPending ? (
+                      <>
+                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                        Creating...
+                      </>
+                    ) : (
+                      'Create Server'
+                    )}
+                  </Button>
+                </div>
+              </form>
+            </TabsContent>
+          </Tabs>
         </CardContent>
       </Card>
     </div>

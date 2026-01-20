@@ -14,6 +14,7 @@ from app.config import settings
 from app.utils.logging import setup_logging
 from app.utils.database import connect_to_databases, close_database_connections
 from app.api.routes import users, agents, variables, chat, documents, search, mcp_servers, workflows, monitoring
+from app.api.routes import settings as settings_routes
 from app.middleware.rate_limit import RateLimitMiddleware
 
 # Setup logging
@@ -100,6 +101,8 @@ app.include_router(search.router)
 app.include_router(mcp_servers.router)
 app.include_router(workflows.router)
 app.include_router(monitoring.router)
+app.include_router(settings_routes.router)
+app.include_router(settings_routes.providers_router)
 
 
 # Health check endpoints

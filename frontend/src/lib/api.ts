@@ -196,39 +196,45 @@ class ApiClient {
 
   // Variable endpoints
   async getUserVariables(): Promise<Variables> {
-    return this.request<Variables>('/api/variables/user/me')
+    const response = await this.request<{ variables: Variables }>('/api/variables/user/me')
+    return response.variables
   }
 
   async updateUserVariables(variables: Variables): Promise<Variables> {
-    return this.request<Variables>('/api/variables/user/me', {
+    const response = await this.request<{ variables: Variables }>('/api/variables/user/me', {
       method: 'PUT',
-      body: JSON.stringify(variables),
+      body: JSON.stringify({ variables, merge: true }),
     })
+    return response.variables
   }
 
   async getAgentVariables(agentId: string): Promise<Variables> {
-    return this.request<Variables>(`/api/variables/agent/${agentId}`)
+    const response = await this.request<{ variables: Variables }>(`/api/variables/agent/${agentId}`)
+    return response.variables
   }
 
   async updateAgentVariables(
     agentId: string,
     variables: Variables
   ): Promise<Variables> {
-    return this.request<Variables>(`/api/variables/agent/${agentId}`, {
+    const response = await this.request<{ variables: Variables }>(`/api/variables/agent/${agentId}`, {
       method: 'PUT',
-      body: JSON.stringify(variables),
+      body: JSON.stringify({ variables, merge: true }),
     })
+    return response.variables
   }
 
   async getOrganizationVariables(): Promise<Variables> {
-    return this.request<Variables>('/api/variables/organization')
+    const response = await this.request<{ variables: Variables }>('/api/variables/organization')
+    return response.variables
   }
 
   async updateOrganizationVariables(variables: Variables): Promise<Variables> {
-    return this.request<Variables>('/api/variables/organization', {
+    const response = await this.request<{ variables: Variables }>('/api/variables/organization', {
       method: 'PUT',
-      body: JSON.stringify(variables),
+      body: JSON.stringify({ variables, merge: true }),
     })
+    return response.variables
   }
 
   // Health check
@@ -398,6 +404,28 @@ class ApiClient {
 
   async getNodeTypeStats(): Promise<NodeTypeStats[]> {
     return this.request<NodeTypeStats[]>('/api/monitoring/node-stats')
+  }
+
+  // Settings / Provider credentials methods
+  async getProviderCredentials(): Promise<types.ProviderCredentials> {
+    return this.request<types.ProviderCredentials>('/api/settings/providers')
+  }
+
+  async updateProviderCredentials(
+    data: types.ProviderCredentialsUpdate
+  ): Promise<types.ProviderCredentials> {
+    return this.request<types.ProviderCredentials>('/api/settings/providers', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async getAvailableProviders(): Promise<types.AvailableProvider[]> {
+    return this.request<types.AvailableProvider[]>('/api/settings/providers/available')
+  }
+
+  async getProviderModels(provider: string): Promise<types.ModelInfo[]> {
+    return this.request<types.ModelInfo[]>(`/api/providers/${provider}/models`)
   }
 }
 
