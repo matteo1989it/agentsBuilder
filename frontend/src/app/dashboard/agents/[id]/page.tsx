@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { PromptEditor } from '@/components/editor/prompt-editor'
 import { MCPToolSelector } from '@/components/agent/mcp-tool-selector'
 import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
 import { apiClient } from '@/lib/api'
 import type { UpdateAgentRequest, ModelConfig, ToolConfig } from '@/types'
 
@@ -38,9 +39,16 @@ export default function EditAgentPage() {
 
   // Tools and variables
   const [tools, setTools] = useState<ToolConfig[]>([])
+  const [toolUseEnabled, setToolUseEnabled] = useState(true)
+  const [toolAllowlist, setToolAllowlist] = useState<string[]>([])
   const [requiredVars, setRequiredVars] = useState<string[]>([])
   const [optionalVars, setOptionalVars] = useState<string[]>([])
   const [newVar, setNewVar] = useState('')
+
+  // Memory settings
+  const [memoryStrategy, setMemoryStrategy] = useState<'window' | 'summary'>('window')
+  const [memoryWindowSize, setMemoryWindowSize] = useState('10')
+  const [includeSystemPrompt, setIncludeSystemPrompt] = useState(true)
 
   // RAG settings
   const [ragEnabled, setRagEnabled] = useState(false)
@@ -63,6 +71,11 @@ export default function EditAgentPage() {
       setTemperature(String(agent.model_config.temperature))
       setMaxTokens(agent.model_config.max_tokens ? String(agent.model_config.max_tokens) : '')
       setTools(agent.tools || [])
+      setToolUseEnabled(agent.tool_use_config?.enabled ?? true)
+      setToolAllowlist(agent.tool_use_config?.allowlist || [])
+      setMemoryStrategy(agent.memory_config?.strategy || 'window')
+      setMemoryWindowSize(String(agent.memory_config?.window_size || 10))
+      setIncludeSystemPrompt(agent.memory_config?.include_system ?? true)
       setRequiredVars(agent.required_user_variables || [])
       setOptionalVars(agent.optional_user_variables || [])
       setRagEnabled(agent.rag_enabled)
@@ -131,6 +144,15 @@ export default function EditAgentPage() {
         system_prompt_template: systemPrompt,
         model_config: modelConfig,
         tools,
+        tool_use_config: {
+          enabled: toolUseEnabled,
+          allowlist: toolAllowlist,
+        },
+        memory_config: {
+          strategy: memoryStrategy,
+          window_size: parseInt(memoryWindowSize) || 10,
+          include_system: includeSystemPrompt,
+        },
         rag_enabled: ragEnabled,
         required_user_variables: requiredVars,
         optional_user_variables: optionalVars,
@@ -217,6 +239,7 @@ export default function EditAgentPage() {
           <TabsTrigger value="prompt">System Prompt</TabsTrigger>
           <TabsTrigger value="model">Model Config</TabsTrigger>
           <TabsTrigger value="tools">Tools</TabsTrigger>
+          <TabsTrigger value="memory">Memory & Tool Controls</TabsTrigger>
           <TabsTrigger value="variables">Variables</TabsTrigger>
         </TabsList>
 
@@ -405,6 +428,82 @@ export default function EditAgentPage() {
                 selectedTools={tools}
                 onToolsChange={setTools}
               />
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* Memory & Tool Controls Tab */}
+        <TabsContent value="memory">
+          <Card>
+            <CardHeader>
+              <CardTitle>Memory & Tool Controls</CardTitle>
+              <CardDescription>
+                Configure conversation memory and tool usage for this agent.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              <div className="space-y-4">
+                <h4 className="font-semibold">Memory Settings</h4>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label>Strategy</Label>
+                    <Select value={memoryStrategy} onValueChange={(value) => setMemoryStrategy(value as 'window' | 'summary')}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select strategy" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="window">Window</SelectItem>
+                        <SelectItem value="summary">Summary</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Window Size</Label>
+                    <Input
+                      value={memoryWindowSize}
+                      onChange={(event) => setMemoryWindowSize(event.target.value)}
+                      type="number"
+                      min={1}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <Switch checked={includeSystemPrompt} onCheckedChange={setIncludeSystemPrompt} />
+                  <Label>Include system prompt in memory</Label>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <h4 className="font-semibold">Tool Usage</h4>
+                <div className="flex items-center gap-3">
+                  <Switch checked={toolUseEnabled} onCheckedChange={setToolUseEnabled} />
+                  <Label>Enable tools for this agent</Label>
+                </div>
+                <div className="space-y-2">
+                  <Label>Allowed Tools</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {tools.map((tool) => (
+                      <Badge
+                        key={tool.name}
+                        variant={toolAllowlist.includes(tool.name) ? 'default' : 'outline'}
+                        className="cursor-pointer"
+                        onClick={() => {
+                          if (toolAllowlist.includes(tool.name)) {
+                            setToolAllowlist(toolAllowlist.filter((name) => name !== tool.name))
+                          } else {
+                            setToolAllowlist([...toolAllowlist, tool.name])
+                          }
+                        }}
+                      >
+                        {tool.name}
+                      </Badge>
+                    ))}
+                    {tools.length === 0 && (
+                      <p className="text-sm text-muted-foreground">No tools configured yet.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
             </CardContent>
           </Card>
         </TabsContent>

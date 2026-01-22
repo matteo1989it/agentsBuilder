@@ -71,6 +71,13 @@ class ApiClient {
     })
 
     if (!response.ok) {
+      if (response.status === 401) {
+        this.clearToken()
+        if (typeof window !== 'undefined') {
+          window.location.href = '/api/auth/signin/logto'
+        }
+      }
+
       const error: ApiError = await response.json().catch(() => ({
         detail: 'An error occurred',
       }))
@@ -83,6 +90,10 @@ class ApiClient {
     }
 
     return response.json()
+  }
+
+  async get<T>(endpoint: string): Promise<T> {
+    return this.request<T>(endpoint, { method: 'GET' })
   }
 
   // User endpoints
@@ -222,6 +233,72 @@ class ApiClient {
       body: JSON.stringify({ variables, merge: true }),
     })
     return response.variables
+  }
+
+  async getSessionVariables(sessionId: string): Promise<Variables> {
+    const response = await this.request<{ variables: Variables }>(`/api/variables/session/${sessionId}`)
+    return response.variables
+  }
+
+  async updateSessionVariables(
+    sessionId: string,
+    variables: Variables
+  ): Promise<Variables> {
+    const response = await this.request<{ variables: Variables }>(`/api/variables/session/${sessionId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ variables, merge: true }),
+    })
+    return response.variables
+  }
+
+  async getContextVariables(contextId: string): Promise<Variables> {
+    const response = await this.request<{ variables: Variables }>(`/api/variables/context/${contextId}`)
+    return response.variables
+  }
+
+  async updateContextVariables(
+    contextId: string,
+    variables: Variables
+  ): Promise<Variables> {
+    const response = await this.request<{ variables: Variables }>(`/api/variables/context/${contextId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ variables, merge: true }),
+    })
+    return response.variables
+  }
+
+  // Get all variable scopes with computed values
+  async getAllVariables(
+    organizationId?: string,
+    agentId?: string,
+    userId?: string,
+    sessionId?: string,
+    contextId?: string
+  ): Promise<{
+    system: Variables
+    organization: Variables
+    agent: Variables
+    user: Variables
+    session: Variables
+    context: Variables
+  }> {
+    const params = new URLSearchParams()
+    if (organizationId) params.append('org_id', organizationId)
+    if (agentId) params.append('agent_id', agentId)
+    if (userId) params.append('user_id', userId)
+    if (sessionId) params.append('session_id', sessionId)
+    if (contextId) params.append('context_id', contextId)
+
+    const response = await this.request<{
+      system: types.VariableScope
+      organization: types.VariableScope
+      agent: types.VariableScope
+      user: types.VariableScope
+      session: types.VariableScope
+      context: types.VariableScope
+    }>(`/api/variables/all?${params.toString()}`)
+
+    return response
   }
 
   async getOrganizationVariables(): Promise<Variables> {
@@ -407,25 +484,53 @@ class ApiClient {
   }
 
   // Settings / Provider credentials methods
-  async getProviderCredentials(): Promise<types.ProviderCredentials> {
-    return this.request<types.ProviderCredentials>('/api/settings/providers')
+  async getProviderCredentials(workspaceId?: string): Promise<types.ProviderCredentials> {
+    const params = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''
+    return this.request<types.ProviderCredentials>(`/api/settings/providers${params}`)
   }
 
   async updateProviderCredentials(
-    data: types.ProviderCredentialsUpdate
+    data: types.ProviderCredentialsUpdate,
+    workspaceId?: string
   ): Promise<types.ProviderCredentials> {
-    return this.request<types.ProviderCredentials>('/api/settings/providers', {
+    const params = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''
+    return this.request<types.ProviderCredentials>(`/api/settings/providers${params}`, {
       method: 'PUT',
       body: JSON.stringify(data),
     })
   }
 
-  async getAvailableProviders(): Promise<types.AvailableProvider[]> {
-    return this.request<types.AvailableProvider[]>('/api/settings/providers/available')
+  async getAvailableProviders(workspaceId?: string): Promise<types.AvailableProvider[]> {
+    const params = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''
+    return this.request<types.AvailableProvider[]>(`/api/settings/providers/available${params}`)
   }
 
-  async getProviderModels(provider: string): Promise<types.ModelInfo[]> {
-    return this.request<types.ModelInfo[]>(`/api/providers/${provider}/models`)
+  async getProviderModels(provider: string, workspaceId?: string): Promise<types.ModelInfo[]> {
+    const params = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : ''
+    return this.request<types.ModelInfo[]>(`/api/providers/${provider}/models${params}`)
+  }
+
+  async getVariableDefinitions(scope: string, scopeId: string) {
+    return this.request<{ schemas: types.VariableSchema[] }>(
+      `/api/variables/definitions/${scope}/${scopeId}`
+    )
+  }
+
+  async updateVariableDefinitions(scope: string, scopeId: string, schemas: types.VariableSchema[]) {
+    return this.request<{ schemas: types.VariableSchema[] }>(
+      `/api/variables/definitions/${scope}/${scopeId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ schemas }),
+      }
+    )
+  }
+
+  async getVariableHistory(scope: string, scopeId: string, limit = 100) {
+    const params = new URLSearchParams({ scope, scope_id: scopeId, limit: String(limit) })
+    return this.request<{ history: types.VariableHistoryEntry[] }>(
+      `/api/variables/history?${params.toString()}`
+    )
   }
 }
 

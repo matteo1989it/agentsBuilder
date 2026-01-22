@@ -62,6 +62,19 @@ class WorkflowStep(BaseModel):
     )
 
 
+class MemoryConfig(BaseModel):
+    """Memory configuration for agents."""
+    strategy: str = Field(default="window", description="Memory strategy (window/summary)")
+    window_size: int = Field(default=10, ge=1, description="Number of messages to retain")
+    include_system: bool = Field(default=True, description="Include system prompt in memory")
+
+
+class ToolUseConfig(BaseModel):
+    """Tool use controls for agents."""
+    enabled: bool = Field(default=True, description="Whether tools are enabled")
+    allowlist: List[str] = Field(default_factory=list, description="Allowed tool names")
+
+
 class AgentBase(BaseModel):
     """Base agent model with common fields."""
     name: str = Field(..., min_length=1, max_length=255)
@@ -69,6 +82,8 @@ class AgentBase(BaseModel):
     system_prompt_template: str = Field(..., description="System prompt with variable placeholders")
     model_config_data: ModelConfig = Field(..., alias="model_config")
     tools: List[ToolConfig] = Field(default_factory=list)
+    tool_use_config: ToolUseConfig = Field(default_factory=ToolUseConfig)
+    memory_config: MemoryConfig = Field(default_factory=MemoryConfig)
     workflow: List[WorkflowStep] = Field(default_factory=list)
     rag_enabled: bool = Field(default=False)
     document_ids: List[str] = Field(default_factory=list)
@@ -88,6 +103,8 @@ class AgentUpdate(BaseModel):
     system_prompt_template: Optional[str] = None
     model_config_data: Optional[ModelConfig] = Field(None, alias="model_config")
     tools: Optional[List[ToolConfig]] = None
+    tool_use_config: Optional[ToolUseConfig] = None
+    memory_config: Optional[MemoryConfig] = None
     workflow: Optional[List[WorkflowStep]] = None
     rag_enabled: Optional[bool] = None
     document_ids: Optional[List[str]] = None

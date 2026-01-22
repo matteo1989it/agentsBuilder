@@ -13,8 +13,10 @@ from fastapi.responses import JSONResponse
 from app.config import settings
 from app.utils.logging import setup_logging
 from app.utils.database import connect_to_databases, close_database_connections
-from app.api.routes import users, agents, variables, chat, documents, search, mcp_servers, workflows, monitoring
+from app.api.routes import users, agents, variables, chat, documents, search, mcp_servers, workflows, monitoring, nodes
 from app.api.routes import settings as settings_routes
+from app.api.routes import orchestrator
+from app.api.routes import llm
 from app.middleware.rate_limit import RateLimitMiddleware
 
 # Setup logging
@@ -31,13 +33,19 @@ async def lifespan(app: FastAPI):
     - Startup: Connect to databases, initialize services
     - Shutdown: Close database connections
     """
-    # Startup
+# Startup
     logger.info("Starting AI Agent Platform...")
     logger.info(f"Environment: {settings.ENVIRONMENT}")
     logger.info(f"Debug mode: {settings.DEBUG}")
 
     try:
         await connect_to_databases()
+        
+        # Initialize node system
+        from app.nodes import initialize_node_system
+        initialize_node_system()
+        logger.info("Node system initialized")
+        
         logger.info("Application startup complete")
     except Exception as e:
         logger.error(f"Failed to start application: {e}")
@@ -101,6 +109,9 @@ app.include_router(search.router)
 app.include_router(mcp_servers.router)
 app.include_router(workflows.router)
 app.include_router(monitoring.router)
+app.include_router(nodes.router)
+app.include_router(orchestrator.router)
+app.include_router(llm.router)
 app.include_router(settings_routes.router)
 app.include_router(settings_routes.providers_router)
 

@@ -12,13 +12,14 @@ Implements the 6-scope variable resolution hierarchy:
 Loads variables from MongoDB and resolves in priority order.
 """
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from datetime import datetime, timedelta
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 import re
 
 from app.variables.types import VariableScope, VariableContext, RESOLUTION_ORDER
+from app.variables.types import VariableSchema
 from app.variables.system_variables import get_system_variables_for_conversation
 from app.config import settings
 
@@ -206,7 +207,8 @@ class VariableService:
         scope: VariableScope,
         scope_id: str,
         variables: Dict[str, Any],
-        merge: bool = True
+        merge: bool = True,
+        updated_by: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Update variables for a specific scope.
@@ -248,6 +250,9 @@ class VariableService:
             # Replace variables
             updated_vars = variables
 
+        # Validate variables against schema definitions
+        await self._validate_variables(scope, scope_id, updated_vars)
+
         # Prepare update document
         update_doc = {
             "variables": updated_vars,
@@ -266,8 +271,100 @@ class VariableService:
             insert_doc = {**query, **update_doc, "created_at": datetime.utcnow()}
             await collection.insert_one(insert_doc)
 
+        # Record history
+        await self._record_history(scope, scope_id, existing.get("variables", {}) if existing else {}, updated_vars, updated_by)
+
         logger.info(f"Updated {scope.value} variables for {scope_id}")
         return updated_vars
+
+    async def _load_schemas(self, scope: VariableScope, scope_id: str) -> Dict[str, VariableSchema]:
+        """Load variable schemas for a scope."""
+        doc = await self.db.variable_definitions.find_one({
+            "scope": scope.value,
+            "scope_id": scope_id
+        })
+
+        schemas = {}
+        for schema in (doc or {}).get("schemas", []):
+            try:
+                schema_obj = VariableSchema(**schema)
+                schemas[schema_obj.key] = schema_obj
+            except Exception:
+                continue
+
+        return schemas
+
+    async def _validate_variables(self, scope: VariableScope, scope_id: str, variables: Dict[str, Any]) -> None:
+        """Validate variables against stored schemas."""
+        schemas = await self._load_schemas(scope, scope_id)
+        if not schemas:
+            return
+
+        errors = []
+        for key, schema in schemas.items():
+            if schema.required and key not in variables:
+                errors.append(f"Missing required variable: {key}")
+                continue
+
+            if key not in variables:
+                continue
+
+            value = variables.get(key)
+            expected = schema.data_type
+
+            if expected == "string" and not isinstance(value, str):
+                errors.append(f"Variable '{key}' must be a string")
+            elif expected == "number" and not isinstance(value, (int, float)):
+                errors.append(f"Variable '{key}' must be a number")
+            elif expected == "boolean" and not isinstance(value, bool):
+                errors.append(f"Variable '{key}' must be a boolean")
+            elif expected == "object" and not isinstance(value, dict):
+                errors.append(f"Variable '{key}' must be an object")
+            elif expected == "array" and not isinstance(value, list):
+                errors.append(f"Variable '{key}' must be an array")
+
+            if schema.allowed_values and value not in schema.allowed_values:
+                errors.append(f"Variable '{key}' must be one of {schema.allowed_values}")
+
+            if schema.pattern and isinstance(value, str):
+                if not re.match(schema.pattern, value):
+                    errors.append(f"Variable '{key}' does not match required pattern")
+
+            if schema.minimum is not None and isinstance(value, (int, float)) and value < schema.minimum:
+                errors.append(f"Variable '{key}' must be >= {schema.minimum}")
+            if schema.maximum is not None and isinstance(value, (int, float)) and value > schema.maximum:
+                errors.append(f"Variable '{key}' must be <= {schema.maximum}")
+
+        if errors:
+            raise ValueError("; ".join(errors))
+
+    async def _record_history(
+        self,
+        scope: VariableScope,
+        scope_id: str,
+        existing: Dict[str, Any],
+        updated: Dict[str, Any],
+        updated_by: Optional[str] = None
+    ) -> None:
+        """Record variable history changes."""
+        changes = []
+        all_keys = set(existing.keys()) | set(updated.keys())
+        for key in all_keys:
+            old_value = existing.get(key)
+            new_value = updated.get(key)
+            if old_value != new_value:
+                changes.append({
+                    "scope": scope.value,
+                    "scope_id": scope_id,
+                    "key": key,
+                    "old_value": old_value,
+                    "new_value": new_value,
+                    "updated_by": updated_by,
+                    "updated_at": datetime.utcnow()
+                })
+
+        if changes:
+            await self.db.variable_history.insert_many(changes)
 
     async def get_variables(
         self,

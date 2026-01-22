@@ -61,6 +61,7 @@ export default function SettingsPage() {
 function ProviderCredentialsSection() {
   const queryClient = useQueryClient()
   const [showKeys, setShowKeys] = useState<Record<string, boolean>>({})
+  const [workspaceId, setWorkspaceId] = useState('')
 
   // Form state for each provider
   const [openaiKey, setOpenaiKey] = useState('')
@@ -71,14 +72,14 @@ function ProviderCredentialsSection() {
   const [ollamaEnabled, setOllamaEnabled] = useState(true)
 
   const { data: credentials, isLoading, error } = useQuery({
-    queryKey: ['provider-credentials'],
-    queryFn: () => apiClient.getProviderCredentials(),
+    queryKey: ['provider-credentials', workspaceId],
+    queryFn: () => apiClient.getProviderCredentials(workspaceId || undefined),
     staleTime: 60000,
   })
 
   const updateMutation = useMutation({
     mutationFn: (data: ProviderCredentialsUpdate) =>
-      apiClient.updateProviderCredentials(data),
+      apiClient.updateProviderCredentials(data, workspaceId || undefined),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['provider-credentials'] })
       queryClient.invalidateQueries({ queryKey: ['available-providers'] })
@@ -151,6 +152,18 @@ function ProviderCredentialsSection() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
+          <div className="flex flex-col gap-3">
+            <Label htmlFor="workspace-id">Workspace scope (optional)</Label>
+            <Input
+              id="workspace-id"
+              value={workspaceId}
+              onChange={(event) => setWorkspaceId(event.target.value)}
+              placeholder="Workspace ID (leave empty for org defaults)"
+            />
+            <p className="text-xs text-muted-foreground">
+              When set, these credentials override organization defaults for the specified workspace.
+            </p>
+          </div>
           {/* OpenAI */}
           <div className="border rounded-lg p-4 space-y-4">
             <div className="flex items-center justify-between">

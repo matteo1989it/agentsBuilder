@@ -25,6 +25,7 @@ from app.models.conversation import Message
 from app.mcp.client import mcp_manager, MCPClient
 from app.mcp.models import MCPServerConfig
 from app.rag.service import get_rag_service
+from app.services.provider_credentials import get_provider_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -283,8 +284,12 @@ class AgentRuntime:
         # Build messages
         messages = []
 
+        memory_config = agent.get("memory_config", {})
+        include_system = memory_config.get("include_system", True)
+        window_size = memory_config.get("window_size", 10)
+
         # Add system prompt (with RAG context if available)
-        if system_prompt:
+        if system_prompt and include_system:
             full_system_prompt = system_prompt
             if rag_context:
                 full_system_prompt = f"{system_prompt}\n\n{rag_context}"
@@ -296,7 +301,7 @@ class AgentRuntime:
 
         # Add conversation history
         if conversation_history:
-            for msg in conversation_history[-10:]:  # Last 10 messages
+            for msg in conversation_history[-window_size:]:
                 messages.append({
                     "role": msg.role,
                     "content": msg.content
@@ -316,20 +321,34 @@ class AgentRuntime:
         max_tokens = model_config.get("max_tokens")
 
         try:
+            workspace_id = None
+            if runtime_context and runtime_context.get("workspace_id"):
+                workspace_id = runtime_context.get("workspace_id")
+
+            credentials = await get_provider_credentials(self.db, org_id, workspace_id)
+
             model = get_model_provider(
                 provider=provider,
                 model=model_name,
                 temperature=temperature,
                 max_tokens=max_tokens,
-                streaming=streaming
+                streaming=streaming,
+                credentials=credentials.get(provider)
             )
         except Exception as e:
             logger.error(f"Failed to initialize model provider: {e}")
             raise ValueError(f"Model provider error: {str(e)}")
 
         # Check if agent has tools
+        tool_use_config = agent.get("tool_use_config", {})
+        tools_enabled = tool_use_config.get("enabled", True)
+        allowlist = tool_use_config.get("allowlist", [])
+
         agent_tools_config = agent.get("tools", [])
-        if agent_tools_config:
+        if tools_enabled and allowlist:
+            agent_tools_config = [tool for tool in agent_tools_config if tool.get("name") in allowlist]
+
+        if tools_enabled and agent_tools_config:
             # Initialize MCP tools
             tools = await self._initialize_mcp_tools(agent)
 

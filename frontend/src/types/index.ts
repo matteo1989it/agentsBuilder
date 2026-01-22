@@ -28,6 +28,17 @@ export interface ToolConfig {
   config: Record<string, any>
 }
 
+export interface MemoryConfig {
+  strategy: 'window' | 'summary'
+  window_size: number
+  include_system: boolean
+}
+
+export interface ToolUseConfig {
+  enabled: boolean
+  allowlist: string[]
+}
+
 // Workflow step types
 export interface WorkflowStep {
   agent_id: string
@@ -41,18 +52,23 @@ export interface Agent {
   _id: string
   org_id: string
   name: string
+  description?: string
   type: 'single' | 'workflow'
   system_prompt_template: string
   model_config: ModelConfig
   tools: ToolConfig[]
+  tool_use_config?: ToolUseConfig
+  memory_config?: MemoryConfig
   workflow?: WorkflowStep[]
   rag_enabled: boolean
   document_ids: string[]
   agent_variables?: Record<string, any>
   required_user_variables: string[]
   optional_user_variables: string[]
+  tags?: string[]
   created_at: string
   created_by: string
+  updated_at: string
 }
 
 // Conversation types
@@ -87,6 +103,28 @@ export interface Document {
 // Variable types
 export interface Variables {
   [key: string]: any
+}
+
+export interface VariableSchema {
+  key: string
+  data_type: 'string' | 'number' | 'boolean' | 'object' | 'array'
+  required?: boolean
+  allowed_values?: any[]
+  pattern?: string
+  minimum?: number
+  maximum?: number
+  description?: string
+}
+
+export interface VariableHistoryEntry {
+  _id: string
+  scope: string
+  scope_id: string
+  key: string
+  old_value?: any
+  new_value?: any
+  updated_by?: string
+  updated_at: string
 }
 
 export interface VariableScope {
@@ -195,6 +233,8 @@ export interface CreateAgentRequest {
   system_prompt_template: string
   model_config: ModelConfig
   tools: ToolConfig[]
+  tool_use_config?: ToolUseConfig
+  memory_config?: MemoryConfig
   workflow?: WorkflowStep[]
   rag_enabled?: boolean
   document_ids?: string[]

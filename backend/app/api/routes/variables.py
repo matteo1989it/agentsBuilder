@@ -8,13 +8,14 @@ Endpoints for managing variables across different scopes:
 - GET/PUT/DELETE /api/variables/session/{conversation_id} - Session variables
 """
 import logging
-from typing import Dict, Any
+from typing import Dict, Any, List, Optional
+from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, status, Body
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel
 
 from app.variables.service import VariableService
-from app.variables.types import VariableScope
+from app.variables.types import VariableScope, VariableSchema
 from app.variables.interpolation import VariableInterpolator
 from app.auth.dependencies import require_auth, require_admin
 from app.utils.database import get_mongodb
@@ -36,6 +37,11 @@ class PreviewRequest(BaseModel):
     agent_id: str
     user_id: str | None = None
     runtime_context: Dict[str, Any] | None = None
+
+
+class VariableSchemaUpdate(BaseModel):
+    """Model for variable schema updates."""
+    schemas: List[VariableSchema]
 
 
 # Organization Variables
@@ -85,7 +91,8 @@ async def update_organization_variables(
         VariableScope.ORGANIZATION,
         current_user["org_id"],
         update.variables,
-        merge=update.merge
+        merge=update.merge,
+        updated_by=str(current_user.get("_id"))
     )
     return {"variables": variables}
 
@@ -163,7 +170,8 @@ async def update_agent_variables(
         VariableScope.AGENT,
         agent_id,
         update.variables,
-        merge=update.merge
+        merge=update.merge,
+        updated_by=str(current_user.get("_id"))
     )
     return {"variables": variables}
 
@@ -215,7 +223,8 @@ async def update_my_variables(
         VariableScope.USER,
         current_user["_id"],
         update.variables,
-        merge=update.merge
+        merge=update.merge,
+        updated_by=str(current_user.get("_id"))
     )
     return {"variables": variables}
 
@@ -315,7 +324,8 @@ async def update_session_variables(
         VariableScope.SESSION,
         conversation_id,
         update.variables,
-        merge=update.merge
+        merge=update.merge,
+        updated_by=str(current_user.get("_id"))
     )
     return {"variables": variables}
 
@@ -359,6 +369,64 @@ async def delete_session_variables(
     service = VariableService(db)
     await service.delete_session_variables(conversation_id)
     return {"message": "Session variables deleted successfully"}
+
+
+# Variable schema definitions
+
+@router.get("/definitions/{scope}/{scope_id}")
+async def get_variable_definitions(
+    scope: VariableScope,
+    scope_id: str,
+    current_user: Dict[str, Any] = Depends(require_admin),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """Get variable schema definitions for a scope."""
+    doc = await db.variable_definitions.find_one({
+        "scope": scope.value,
+        "scope_id": scope_id
+    })
+    return {"schemas": (doc or {}).get("schemas", [])}
+
+
+@router.put("/definitions/{scope}/{scope_id}")
+async def update_variable_definitions(
+    scope: VariableScope,
+    scope_id: str,
+    update: VariableSchemaUpdate,
+    current_user: Dict[str, Any] = Depends(require_admin),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """Update variable schema definitions for a scope."""
+    await db.variable_definitions.update_one(
+        {"scope": scope.value, "scope_id": scope_id},
+        {"$set": {"schemas": [schema.dict() for schema in update.schemas], "updated_at": datetime.utcnow()}},
+        upsert=True
+    )
+    return {"schemas": [schema.dict() for schema in update.schemas]}
+
+
+# Variable history
+
+@router.get("/history")
+async def get_variable_history(
+    scope: VariableScope,
+    scope_id: str,
+    limit: int = 100,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """Get variable change history for a scope."""
+    cursor = db.variable_history.find({
+        "scope": scope.value,
+        "scope_id": scope_id
+    }).sort("updated_at", -1).limit(limit)
+
+    history = []
+    async for entry in cursor:
+        entry["_id"] = str(entry["_id"])
+        history.append(entry)
+
+    return {"history": history}
 
 # Template Preview
 
@@ -416,3 +484,5 @@ async def preview_template(
     preview = interpolator.preview(request.template, context)
 
     return preview
+class VariableSchemaUpdate(BaseModel):
+    schemas: List[VariableSchema]

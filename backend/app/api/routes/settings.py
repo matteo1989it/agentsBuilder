@@ -17,7 +17,7 @@ from datetime import datetime
 
 from app.auth.dependencies import require_admin, require_auth
 from app.utils.database import get_mongodb
-from app.config import settings as app_settings
+from app.services.provider_credentials import get_provider_credentials, upsert_provider_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -72,48 +72,27 @@ def mask_api_key(key: Optional[str]) -> Optional[str]:
     return f"{key[:4]}...{key[-4:]}"
 
 
-async def get_provider_credentials(db: AsyncIOMotorDatabase, org_id: str) -> Dict[str, Any]:
-    """Get provider credentials for an organization."""
-    doc = await db.provider_credentials.find_one({"org_id": ObjectId(org_id)})
-
-    if not doc:
-        # Return defaults from environment variables
-        return {
-            "openai": {
-                "api_key": app_settings.OPENAI_API_KEY if hasattr(app_settings, 'OPENAI_API_KEY') else None,
-                "enabled": bool(getattr(app_settings, 'OPENAI_API_KEY', None)),
-                "from_env": True
-            },
-            "anthropic": {
-                "api_key": app_settings.ANTHROPIC_API_KEY if hasattr(app_settings, 'ANTHROPIC_API_KEY') else None,
-                "enabled": bool(getattr(app_settings, 'ANTHROPIC_API_KEY', None)),
-                "from_env": True
-            },
-            "ollama": {
-                "base_url": app_settings.OLLAMA_BASE_URL if hasattr(app_settings, 'OLLAMA_BASE_URL') else "http://localhost:11434",
-                "enabled": True,
-                "from_env": True
-            }
-        }
-
-    return {
-        "openai": doc.get("openai", {"enabled": False}),
-        "anthropic": doc.get("anthropic", {"enabled": False}),
-        "ollama": doc.get("ollama", {"base_url": "http://localhost:11434", "enabled": True})
-    }
+async def get_provider_credentials_for_scope(
+    db: AsyncIOMotorDatabase,
+    org_id: str,
+    workspace_id: Optional[str] = None
+) -> Dict[str, Any]:
+    """Get provider credentials for an organization/workspace."""
+    return await get_provider_credentials(db, org_id, workspace_id)
 
 
 @router.get("/providers")
 async def get_providers_settings(
     current_user: Dict[str, Any] = Depends(require_admin),
-    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+    db: AsyncIOMotorDatabase = Depends(get_mongodb),
+    workspace_id: Optional[str] = None
 ):
     """
     Get AI provider credentials settings (admin only).
     API keys are masked in the response.
     """
     org_id = current_user.get("org_id")
-    credentials = await get_provider_credentials(db, org_id)
+    credentials = await get_provider_credentials_for_scope(db, org_id, workspace_id)
 
     # Mask API keys in response
     return {
@@ -142,7 +121,8 @@ async def get_providers_settings(
 async def update_providers_settings(
     update: ProviderCredentialsUpdate,
     current_user: Dict[str, Any] = Depends(require_admin),
-    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+    db: AsyncIOMotorDatabase = Depends(get_mongodb),
+    workspace_id: Optional[str] = None
 ):
     """
     Update AI provider credentials settings (admin only).
@@ -150,64 +130,35 @@ async def update_providers_settings(
     org_id = current_user.get("org_id")
 
     # Get existing credentials
-    existing = await db.provider_credentials.find_one({"org_id": ObjectId(org_id)})
+    existing = await db.provider_credentials.find_one({
+        "org_id": ObjectId(org_id),
+        **({"workspace_id": ObjectId(workspace_id)} if workspace_id else {"workspace_id": {"$exists": False}})
+    })
 
     update_doc = {
-        "org_id": ObjectId(org_id),
         "updated_at": datetime.utcnow(),
         "updated_by": ObjectId(current_user["_id"])
     }
 
-    if existing:
-        # Preserve existing values, only update provided fields
-        if update.openai:
-            update_doc["openai"] = {
-                "api_key": update.openai.api_key if update.openai.api_key else existing.get("openai", {}).get("api_key"),
-                "enabled": update.openai.enabled
-            }
-        else:
-            update_doc["openai"] = existing.get("openai", {})
+    def resolve_block(existing_block: Dict[str, Any], update_block: Optional[ProviderCredential]) -> Dict[str, Any]:
+        if update_block is None:
+            return existing_block
+        return {
+            "api_key": update_block.api_key if update_block.api_key else existing_block.get("api_key"),
+            "base_url": update_block.base_url if update_block.base_url else existing_block.get("base_url"),
+            "enabled": update_block.enabled
+        }
 
-        if update.anthropic:
-            update_doc["anthropic"] = {
-                "api_key": update.anthropic.api_key if update.anthropic.api_key else existing.get("anthropic", {}).get("api_key"),
-                "enabled": update.anthropic.enabled
-            }
-        else:
-            update_doc["anthropic"] = existing.get("anthropic", {})
+    existing_openai = existing.get("openai", {}) if existing else {}
+    existing_anthropic = existing.get("anthropic", {}) if existing else {}
+    existing_ollama = existing.get("ollama", {}) if existing else {}
 
-        if update.ollama:
-            update_doc["ollama"] = {
-                "base_url": update.ollama.base_url or existing.get("ollama", {}).get("base_url", "http://localhost:11434"),
-                "enabled": update.ollama.enabled
-            }
-        else:
-            update_doc["ollama"] = existing.get("ollama", {})
-    else:
-        # Create new document
-        update_doc["created_at"] = datetime.utcnow()
-        if update.openai:
-            update_doc["openai"] = {
-                "api_key": update.openai.api_key,
-                "enabled": update.openai.enabled
-            }
-        if update.anthropic:
-            update_doc["anthropic"] = {
-                "api_key": update.anthropic.api_key,
-                "enabled": update.anthropic.enabled
-            }
-        if update.ollama:
-            update_doc["ollama"] = {
-                "base_url": update.ollama.base_url or "http://localhost:11434",
-                "enabled": update.ollama.enabled
-            }
+    update_doc["openai"] = resolve_block(existing_openai, update.openai)
+    update_doc["anthropic"] = resolve_block(existing_anthropic, update.anthropic)
+    update_doc["ollama"] = resolve_block(existing_ollama, update.ollama)
 
     # Upsert the document
-    await db.provider_credentials.update_one(
-        {"org_id": ObjectId(org_id)},
-        {"$set": update_doc},
-        upsert=True
-    )
+    await upsert_provider_credentials(db, org_id, update_doc, workspace_id)
 
     # Return masked response
     return await get_providers_settings(current_user, db)
@@ -216,14 +167,15 @@ async def update_providers_settings(
 @router.get("/providers/available", response_model=List[AvailableProvider])
 async def get_available_providers(
     current_user: Dict[str, Any] = Depends(require_auth),
-    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+    db: AsyncIOMotorDatabase = Depends(get_mongodb),
+    workspace_id: Optional[str] = None
 ):
     """
     Get list of providers that have been configured and enabled.
     This is used to populate the provider dropdown in agent forms.
     """
     org_id = current_user.get("org_id")
-    credentials = await get_provider_credentials(db, org_id)
+    credentials = await get_provider_credentials_for_scope(db, org_id, workspace_id)
 
     providers = []
 
@@ -270,13 +222,14 @@ providers_router = APIRouter(prefix="/api/providers", tags=["providers"])
 async def get_provider_models(
     provider: str,
     current_user: Dict[str, Any] = Depends(require_auth),
-    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+    db: AsyncIOMotorDatabase = Depends(get_mongodb),
+    workspace_id: Optional[str] = None
 ):
     """
     Fetch available models from a provider's API.
     """
     org_id = current_user.get("org_id")
-    credentials = await get_provider_credentials(db, org_id)
+    credentials = await get_provider_credentials_for_scope(db, org_id, workspace_id)
 
     if provider == "openai":
         return await _fetch_openai_models(credentials["openai"])
