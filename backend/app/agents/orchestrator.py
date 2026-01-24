@@ -11,7 +11,6 @@ from enum import Enum
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.nodes.base import BaseNode
 from app.nodes.interfaces import NodeConfiguration, NodeContext, NodeExecutionResult

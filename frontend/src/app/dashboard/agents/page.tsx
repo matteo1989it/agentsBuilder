@@ -221,7 +221,7 @@ export default function AgentsPage() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Types</SelectItem>
-              <SelectItem value="single">Single</SelectItem>
+              <SelectItem value="simple">Single</SelectItem>
               <SelectItem value="workflow">Workflow</SelectItem>
             </SelectContent>
           </Select>

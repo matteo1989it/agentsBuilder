@@ -5,6 +5,7 @@ import {
   User,
   Conversation,
   Document,
+  Folder,
   Variables,
   ApiError,
   MCPServer,
@@ -21,6 +22,9 @@ import {
   ErrorLog,
   ExecutionTrend,
   NodeTypeStats,
+  LiteLLMProvidersResponse,
+  LiteLLMModelsResponse,
+  LiteLLMModelInfo,
 } from '@/types'
 import * as types from '@/types'
 
@@ -203,6 +207,84 @@ class ApiClient {
     return this.request<void>(`/api/documents/${id}`, {
       method: 'DELETE',
     })
+  }
+
+  async updateDocument(id: string, data: {
+    filename?: string
+    folder_id?: string | null
+    tags?: { name: string; color: string }[]
+    is_favorite?: boolean
+  }): Promise<Document> {
+    return this.request<Document>(`/api/documents/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async toggleDocumentFavorite(id: string): Promise<Document> {
+    return this.request<Document>(`/api/documents/${id}/favorite`, {
+      method: 'PUT',
+    })
+  }
+
+  async moveDocuments(documentIds: string[], folderId: string | null): Promise<Document[]> {
+    return this.request<Document[]>('/api/documents/move', {
+      method: 'POST',
+      body: JSON.stringify({ document_ids: documentIds, folder_id: folderId }),
+    })
+  }
+
+  async bulkTagDocuments(
+    documentIds: string[],
+    tags: { name: string; color: string }[],
+    mode: 'add' | 'replace' | 'remove' = 'add'
+  ): Promise<Document[]> {
+    return this.request<Document[]>('/api/documents/tags', {
+      method: 'POST',
+      body: JSON.stringify({ document_ids: documentIds, tags, mode }),
+    })
+  }
+
+  async getFavoriteDocuments(): Promise<Document[]> {
+    return this.request<Document[]>('/api/documents/favorites')
+  }
+
+  async getRecentDocuments(limit: number = 10): Promise<Document[]> {
+    return this.request<Document[]>(`/api/documents/recent?limit=${limit}`)
+  }
+
+  // Folder endpoints
+  async getFolders(parentId?: string | null): Promise<Folder[]> {
+    const query = parentId ? `?parent_id=${parentId}` : ''
+    return this.request<Folder[]>(`/api/folders${query}`)
+  }
+
+  async getAllFolders(): Promise<Folder[]> {
+    return this.request<Folder[]>('/api/folders/all')
+  }
+
+  async createFolder(data: { name: string; color?: string; parent_id?: string | null }): Promise<Folder> {
+    return this.request<Folder>('/api/folders', {
+      method: 'POST',
+      body: JSON.stringify({ ...data, org_id: 'current' }),  // Backend gets org from auth
+    })
+  }
+
+  async updateFolder(id: string, data: { name?: string; color?: string; parent_id?: string | null }): Promise<Folder> {
+    return this.request<Folder>(`/api/folders/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async deleteFolder(id: string, moveToRoot: boolean = true): Promise<void> {
+    return this.request<void>(`/api/folders/${id}?move_to_root=${moveToRoot}`, {
+      method: 'DELETE',
+    })
+  }
+
+  async getFolderPath(id: string): Promise<Folder[]> {
+    return this.request<Folder[]>(`/api/folders/${id}/path`)
   }
 
   // Variable endpoints
@@ -531,6 +613,30 @@ class ApiClient {
     return this.request<{ history: types.VariableHistoryEntry[] }>(
       `/api/variables/history?${params.toString()}`
     )
+  }
+
+  // LiteLLM API methods
+  async getLiteLLMProviders(): Promise<LiteLLMProvidersResponse> {
+    return this.request<LiteLLMProvidersResponse>('/api/llm/providers')
+  }
+
+  async getLiteLLMModels(provider: string): Promise<LiteLLMModelsResponse> {
+    return this.request<LiteLLMModelsResponse>(`/api/llm/models/${encodeURIComponent(provider)}`)
+  }
+
+  async getLiteLLMModelInfo(provider: string, model: string): Promise<LiteLLMModelInfo> {
+    const params = new URLSearchParams({ provider, model })
+    return this.request<LiteLLMModelInfo>(`/api/llm/model/info?${params.toString()}`)
+  }
+
+  async getLiteLLMHealth(): Promise<{
+    status: string
+    litellm_version: string
+    use_litellm: boolean
+    configured_providers: string[]
+    router_configured: boolean
+  }> {
+    return this.request('/api/llm/health')
   }
 }
 

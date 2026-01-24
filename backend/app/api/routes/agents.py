@@ -31,10 +31,38 @@ def serialize_agent(agent: Dict[str, Any]) -> Dict[str, Any]:
     agent["created_by"] = str(agent["created_by"])
     if "document_ids" in agent:
         agent["document_ids"] = [str(doc_id) for doc_id in agent["document_ids"]]
+    # Legacy workflow steps
     if "workflow" in agent:
         for step in agent["workflow"]:
             if "agent_id" in step:
                 step["agent_id"] = str(step["agent_id"])
+    # New workflow_config - serialize agent IDs in pattern configs
+    if "workflow_config" in agent and agent["workflow_config"]:
+        wf_config = agent["workflow_config"]
+        # Chain pattern
+        if wf_config.get("chain") and wf_config["chain"].get("sequence"):
+            wf_config["chain"]["sequence"] = [str(aid) for aid in wf_config["chain"]["sequence"]]
+        # Parallel pattern
+        if wf_config.get("parallel"):
+            if wf_config["parallel"].get("fan_out"):
+                wf_config["parallel"]["fan_out"] = [str(aid) for aid in wf_config["parallel"]["fan_out"]]
+            if wf_config["parallel"].get("fan_in"):
+                wf_config["parallel"]["fan_in"] = str(wf_config["parallel"]["fan_in"])
+        # Router pattern
+        if wf_config.get("router") and wf_config["router"].get("agents"):
+            wf_config["router"]["agents"] = [str(aid) for aid in wf_config["router"]["agents"]]
+        # Orchestrator pattern
+        if wf_config.get("orchestrator") and wf_config["orchestrator"].get("agents"):
+            wf_config["orchestrator"]["agents"] = [str(aid) for aid in wf_config["orchestrator"]["agents"]]
+        # Evaluator-Optimizer pattern
+        if wf_config.get("evaluator_optimizer"):
+            if wf_config["evaluator_optimizer"].get("generator"):
+                wf_config["evaluator_optimizer"]["generator"] = str(wf_config["evaluator_optimizer"]["generator"])
+            if wf_config["evaluator_optimizer"].get("evaluator"):
+                wf_config["evaluator_optimizer"]["evaluator"] = str(wf_config["evaluator_optimizer"]["evaluator"])
+        # Agents-as-Tools pattern
+        if wf_config.get("agents_as_tools") and wf_config["agents_as_tools"].get("child_agents"):
+            wf_config["agents_as_tools"]["child_agents"] = [str(aid) for aid in wf_config["agents_as_tools"]["child_agents"]]
     return agent
 
 

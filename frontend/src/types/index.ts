@@ -15,9 +15,39 @@ export interface User {
 
 // Model configuration types
 export interface ModelConfig {
-  provider: 'openai' | 'anthropic' | 'ollama'
+  provider: string  // Dynamic provider from LiteLLM (openai, anthropic, ollama, groq, etc.)
   model: string
   temperature: number
+  max_tokens?: number
+}
+
+// LiteLLM types
+export interface LiteLLMProvider {
+  name: string
+  configured: boolean
+  description?: string
+}
+
+export interface LiteLLMProvidersResponse {
+  providers: LiteLLMProvider[]
+  configured: string[]
+  total: number
+}
+
+export interface LiteLLMModelsResponse {
+  provider: string
+  models: string[]
+  common: string[]
+  total: number
+}
+
+export interface LiteLLMModelInfo {
+  provider: string
+  model: string
+  model_string: string
+  supports_tools: boolean
+  supports_parallel_tools: boolean
+  supports_streaming: boolean
   max_tokens?: number
 }
 
@@ -39,12 +69,75 @@ export interface ToolUseConfig {
   allowlist: string[]
 }
 
-// Workflow step types
+// Workflow step types (legacy format)
 export interface WorkflowStep {
   agent_id: string
   condition?: string
   tools: string[]
   output_variables: Record<string, string>
+}
+
+// =============================================================================
+// Workflow Pattern Types (fast-agent patterns)
+// =============================================================================
+
+export type WorkflowPattern =
+  | 'chain'
+  | 'parallel'
+  | 'router'
+  | 'orchestrator'
+  | 'evaluator_optimizer'
+  | 'agents_as_tools'
+
+export interface ChainConfig {
+  sequence: string[]  // Agent IDs in execution order
+  cumulative: boolean  // If true, each agent sees all previous outputs
+}
+
+export interface ParallelConfig {
+  fan_out: string[]  // Agent IDs for parallel execution
+  fan_in?: string  // Aggregator agent ID (optional)
+  include_request: boolean  // Include original request in fan-in context
+}
+
+export interface RouterConfig {
+  agents: string[]  // Agent IDs to route between
+  routing_instruction?: string  // Custom instruction for routing decisions
+  model?: string  // Model to use for routing (defaults to workflow model)
+}
+
+export interface OrchestratorConfig {
+  agents: string[]  // Agent IDs available for orchestration
+  plan_type: 'full' | 'iterative'  // 'full' plans upfront, 'iterative' plans step by step
+  plan_iterations: number  // Maximum planning iterations
+  instruction?: string  // Custom instruction for the orchestrator
+}
+
+export interface EvaluatorOptimizerConfig {
+  generator: string  // Agent ID for content generation
+  evaluator: string  // Agent ID for quality evaluation
+  min_rating: 'ACCEPTABLE' | 'GOOD' | 'EXCELLENT'  // Minimum quality rating to accept
+  max_refinements: number  // Maximum refinement iterations
+  refinement_instruction?: string  // Custom instruction for refinement guidance
+}
+
+export interface AgentsAsToolsConfig {
+  coordinator_instruction: string  // Instruction for the coordinator agent
+  child_agents: string[]  // Agent IDs to expose as tools
+  history_mode: 'scratch' | 'fork' | 'fork_and_merge'  // How child agents handle conversation history
+  max_parallel: number  // Maximum parallel tool calls
+}
+
+export interface WorkflowConfig {
+  pattern: WorkflowPattern
+  chain?: ChainConfig
+  parallel?: ParallelConfig
+  router?: RouterConfig
+  orchestrator?: OrchestratorConfig
+  evaluator_optimizer?: EvaluatorOptimizerConfig
+  agents_as_tools?: AgentsAsToolsConfig
+  model?: string  // Model for workflow orchestration (provider.model format)
+  timeout_seconds: number  // Maximum execution time for the workflow
 }
 
 // Agent types
@@ -53,13 +146,14 @@ export interface Agent {
   org_id: string
   name: string
   description?: string
-  type: 'single' | 'workflow'
+  type: 'simple' | 'workflow'
   system_prompt_template: string
   model_config: ModelConfig
   tools: ToolConfig[]
   tool_use_config?: ToolUseConfig
   memory_config?: MemoryConfig
-  workflow?: WorkflowStep[]
+  workflow?: WorkflowStep[]  // Legacy sequential workflow format
+  workflow_config?: WorkflowConfig  // New fast-agent workflow patterns
   rag_enabled: boolean
   document_ids: string[]
   agent_variables?: Record<string, any>
@@ -88,16 +182,51 @@ export interface Conversation {
   last_message_at?: string
 }
 
-// Document types
+// Document and Folder types
+export interface DocumentTag {
+  name: string
+  color: string  // Hex color e.g. "#ef4444"
+}
+
+export interface Folder {
+  _id: string
+  org_id: string
+  name: string
+  color: string
+  parent_id?: string | null
+  created_at: string
+  document_count: number
+}
+
 export interface Document {
   _id: string
   agent_id: string
   filename: string
-  file_type: 'pdf' | 'docx' | 'txt'
+  file_type: 'pdf' | 'docx' | 'txt' | 'xlsx' | 'csv'
   storage_path: string
   size_bytes: number
   uploaded_at: string
+  folder_id?: string | null
+  tags: DocumentTag[]
+  is_favorite: boolean
   metadata?: Record<string, any>
+}
+
+export interface FolderCreate {
+  name: string
+  color?: string
+  parent_id?: string | null
+}
+
+export interface DocumentMove {
+  document_ids: string[]
+  folder_id: string | null
+}
+
+export interface DocumentBulkTag {
+  document_ids: string[]
+  tags: DocumentTag[]
+  mode: 'add' | 'replace' | 'remove'
 }
 
 // Variable types
@@ -229,13 +358,14 @@ export interface MCPHealthResponse {
 export interface CreateAgentRequest {
   org_id: string
   name: string
-  type: 'single' | 'workflow'
+  type: 'simple' | 'workflow'
   system_prompt_template: string
   model_config: ModelConfig
   tools: ToolConfig[]
   tool_use_config?: ToolUseConfig
   memory_config?: MemoryConfig
-  workflow?: WorkflowStep[]
+  workflow?: WorkflowStep[]  // Legacy sequential workflow format
+  workflow_config?: WorkflowConfig  // New fast-agent workflow patterns
   rag_enabled?: boolean
   document_ids?: string[]
   agent_variables?: Record<string, any>

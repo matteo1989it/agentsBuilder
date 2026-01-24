@@ -13,10 +13,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { PromptEditor } from '@/components/editor/prompt-editor'
 import { MCPToolSelector } from '@/components/agent/mcp-tool-selector'
+import { LiteLLMModelSelector } from '@/components/agent/litellm-model-selector'
+import { WorkflowPatternSelector } from '@/components/agent/workflow-pattern-selector'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { apiClient } from '@/lib/api'
-import type { UpdateAgentRequest, ModelConfig, ToolConfig } from '@/types'
+import type { UpdateAgentRequest, ModelConfig, ToolConfig, WorkflowConfig } from '@/types'
 
 export default function EditAgentPage() {
   const router = useRouter()
@@ -28,12 +30,13 @@ export default function EditAgentPage() {
 
   // Form state
   const [name, setName] = useState('')
-  const [type, setType] = useState<'single' | 'workflow'>('single')
+  const [type, setType] = useState<'simple' | 'workflow'>('simple')
   const [systemPrompt, setSystemPrompt] = useState('')
+  const [workflowConfig, setWorkflowConfig] = useState<WorkflowConfig | undefined>(undefined)
 
   // Model configuration
-  const [provider, setProvider] = useState<'openai' | 'anthropic' | 'ollama'>('openai')
-  const [model, setModel] = useState('gpt-4-turbo-preview')
+  const [provider, setProvider] = useState('openai')
+  const [model, setModel] = useState('gpt-4-turbo')
   const [temperature, setTemperature] = useState('0.7')
   const [maxTokens, setMaxTokens] = useState('')
 
@@ -79,27 +82,9 @@ export default function EditAgentPage() {
       setRequiredVars(agent.required_user_variables || [])
       setOptionalVars(agent.optional_user_variables || [])
       setRagEnabled(agent.rag_enabled)
+      setWorkflowConfig(agent.workflow_config)
     }
   }, [agent])
-
-  const modelOptions = {
-    openai: [
-      'gpt-4-turbo-preview',
-      'gpt-4',
-      'gpt-3.5-turbo',
-    ],
-    anthropic: [
-      'claude-3-5-sonnet-20241022',
-      'claude-3-opus-20240229',
-      'claude-3-sonnet-20240229',
-      'claude-3-haiku-20240307',
-    ],
-    ollama: [
-      'llama2',
-      'mistral',
-      'codellama',
-    ],
-  }
 
   const handleAddRequiredVar = () => {
     if (newVar && !requiredVars.includes(newVar)) {
@@ -156,6 +141,7 @@ export default function EditAgentPage() {
         rag_enabled: ragEnabled,
         required_user_variables: requiredVars,
         optional_user_variables: optionalVars,
+        ...(type === 'workflow' && workflowConfig && { workflow_config: workflowConfig }),
       }
 
       await updateAgentMutation.mutateAsync(agentData)
@@ -236,7 +222,11 @@ export default function EditAgentPage() {
       <Tabs defaultValue="basic" className="space-y-4">
         <TabsList>
           <TabsTrigger value="basic">Basic Info</TabsTrigger>
-          <TabsTrigger value="prompt">System Prompt</TabsTrigger>
+          {type === 'workflow' ? (
+            <TabsTrigger value="workflow">Workflow Config</TabsTrigger>
+          ) : (
+            <TabsTrigger value="prompt">System Prompt</TabsTrigger>
+          )}
           <TabsTrigger value="model">Model Config</TabsTrigger>
           <TabsTrigger value="tools">Tools</TabsTrigger>
           <TabsTrigger value="memory">Memory & Tool Controls</TabsTrigger>
@@ -269,29 +259,25 @@ export default function EditAgentPage() {
               <div className="space-y-2">
                 <Label htmlFor="type">Agent Type</Label>
                 <div className="relative">
-                  <Select value={type} onValueChange={(v) => setType(v as 'single' | 'workflow')}>
+                  <Select value={type} onValueChange={(v) => {
+                    setType(v as 'simple' | 'workflow')
+                    if (v === 'simple') {
+                      setWorkflowConfig(undefined)
+                    }
+                  }}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="single">Single Agent</SelectItem>
+                      <SelectItem value="simple">Simple Agent</SelectItem>
                       <SelectItem value="workflow">Multi-Agent Workflow</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Single agents work independently. Workflows orchestrate multiple agents.
+                  Simple agents work independently. Workflows orchestrate multiple agents using various patterns (chain, parallel, router, etc.).
                 </p>
               </div>
-
-              {type === 'workflow' && (
-                <div className="p-4 border rounded-lg bg-muted/50">
-                  <p className="text-sm text-muted-foreground">
-                    Multi-agent workflows are not yet implemented in this UI.
-                    Please use a single agent for now.
-                  </p>
-                </div>
-              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -326,89 +312,47 @@ export default function EditAgentPage() {
           </Card>
         </TabsContent>
 
+        {/* Workflow Configuration Tab (only for workflow type) */}
+        <TabsContent value="workflow">
+          <Card>
+            <CardHeader>
+              <CardTitle>Workflow Configuration</CardTitle>
+              <CardDescription>
+                Configure how agents collaborate using workflow patterns.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <WorkflowPatternSelector
+                value={workflowConfig}
+                onChange={setWorkflowConfig}
+                orgId={agent?.org_id || process.env.NEXT_PUBLIC_DEFAULT_ORG_ID || 'default-org'}
+                currentAgentId={agentId}
+              />
+            </CardContent>
+          </Card>
+        </TabsContent>
+
         {/* Model Config Tab */}
         <TabsContent value="model">
           <Card>
             <CardHeader>
               <CardTitle>Model Configuration</CardTitle>
               <CardDescription>
-                Choose the AI model and configure its parameters
+                Choose the AI model and configure its parameters. Powered by LiteLLM with support for 100+ providers.
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="provider">Model Provider</Label>
-                  <div className="relative">
-                    <Select
-                      value={provider}
-                      onValueChange={(v) => {
-                        setProvider(v as 'openai' | 'anthropic' | 'ollama')
-                        setModel(modelOptions[v as keyof typeof modelOptions][0])
-                      }}
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="openai">OpenAI</SelectItem>
-                        <SelectItem value="anthropic">Anthropic</SelectItem>
-                        <SelectItem value="ollama">Ollama (Local)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="model">Model</Label>
-                  <div className="relative">
-                    <Select value={model} onValueChange={setModel}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {modelOptions[provider].map((m) => (
-                          <SelectItem key={m} value={m}>
-                            {m}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="temperature">Temperature</Label>
-                  <Input
-                    id="temperature"
-                    type="number"
-                    min="0"
-                    max="2"
-                    step="0.1"
-                    value={temperature}
-                    onChange={(e) => setTemperature(e.target.value)}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Higher = more creative (0-2). Default: 0.7
-                  </p>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="maxTokens">Max Tokens (Optional)</Label>
-                  <Input
-                    id="maxTokens"
-                    type="number"
-                    placeholder="Leave empty for default"
-                    value={maxTokens}
-                    onChange={(e) => setMaxTokens(e.target.value)}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Maximum response length
-                  </p>
-                </div>
-              </div>
+            <CardContent>
+              <LiteLLMModelSelector
+                provider={provider}
+                model={model}
+                temperature={temperature}
+                maxTokens={maxTokens}
+                onProviderChange={setProvider}
+                onModelChange={setModel}
+                onTemperatureChange={setTemperature}
+                onMaxTokensChange={setMaxTokens}
+                showModelInfo={true}
+              />
             </CardContent>
           </Card>
         </TabsContent>

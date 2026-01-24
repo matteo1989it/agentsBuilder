@@ -239,35 +239,164 @@ class WorkflowExecutor:
         execution_state: Dict[str, Any],
         user_id: Optional[str] = None
     ) -> str:
-        """Execute an agent node."""
+        """
+        Execute an agent node.
+
+        Supports both simple agents and workflow agents (multi-agent patterns).
+
+        Node data options:
+        - agentId: Required - ID of the agent to execute
+        - timeout: Optional - execution timeout in seconds
+        - streaming: Optional - whether to stream response (default: True)
+        - includeIntermediateOutputs: Optional - for workflow agents, include step outputs
+        - inputMapping: Optional - YAML-like mapping of workflow vars to agent input
+        - outputVariable: Optional - store output in this context variable
+        """
         agent_id = node_data.get("agentId")
         if not agent_id:
             raise ValueError("Agent node missing agentId configuration")
+
+        timeout = node_data.get("timeout", 60)
+        streaming = node_data.get("streaming", True)
+        include_intermediate = node_data.get("includeIntermediateOutputs", False)
+        input_mapping = node_data.get("inputMapping", "")
+        output_variable = node_data.get("outputVariable", "")
 
         # Get agent
         agent = await self.db.agents.find_one({"_id": ObjectId(agent_id)})
         if not agent:
             raise ValueError(f"Agent {agent_id} not found")
 
-        # Use the agent runtime to execute
-        from app.agents.runtime import AgentRuntime
+        agent_type = agent.get("type", "simple")
+        agent_name = agent.get("name", "Unknown Agent")
 
-        runtime = AgentRuntime(self.db)
+        logger.info(f"Executing agent node: {agent_name} (type: {agent_type})")
 
-        # Get user message from context
-        user_message = execution_state["context"].get("user_message", "")
+        # Build user message from input mapping or context
+        user_message = self._build_agent_input(input_mapping, execution_state)
 
-        # Execute agent
-        output = await runtime.execute_agent(
-            agent_id=agent_id,
-            user_id=user_id or "system",
-            user_message=user_message,
-            conversation_id=None,  # Create new conversation
-            conversation_history=[],
-            runtime_context=execution_state["context"]
-        )
+        # Prepare runtime context with previous outputs
+        runtime_context = {
+            **execution_state["context"],
+            "workflow_outputs": execution_state["outputs"]
+        }
+
+        output = ""
+        intermediate_outputs = []
+
+        if agent_type == "workflow":
+            # Execute workflow agent using workflow engine
+            from app.workflows.engine import WorkflowEngine
+            from app.agents.events import AgentEventType
+
+            engine = WorkflowEngine(self.db)
+
+            # Use streaming execution to capture intermediate outputs
+            async for event in engine.execute_workflow_stream(
+                workflow_agent_id=agent_id,
+                user_id=user_id or "system",
+                user_message=user_message,
+                conversation_id=None,
+                initial_context=runtime_context
+            ):
+                if event.type == AgentEventType.CHUNK:
+                    output += event.content or ""
+                elif event.type == AgentEventType.WORKFLOW_STEP_COMPLETE:
+                    if include_intermediate and event.data:
+                        step_info = {
+                            "step": event.data.get("step"),
+                            "agent_id": event.data.get("agent_id"),
+                            "agent_name": event.data.get("agent_name"),
+                            "output_preview": event.data.get("output_preview", "")
+                        }
+                        intermediate_outputs.append(step_info)
+                elif event.type == AgentEventType.ERROR:
+                    error_msg = event.error or (event.data.get("message") if event.data else "Unknown error")
+                    raise ValueError(f"Workflow agent error: {error_msg}")
+
+            # Store intermediate outputs if requested
+            if include_intermediate and intermediate_outputs:
+                execution_state["context"][f"_agent_{agent_id}_steps"] = intermediate_outputs
+
+        else:
+            # Execute simple agent using runtime
+            from app.agents.runtime import AgentRuntime
+
+            runtime = AgentRuntime(self.db)
+
+            # Execute agent (non-streaming for process workflows)
+            output = await runtime.execute_agent(
+                agent_id=agent_id,
+                user_id=user_id or "system",
+                user_message=user_message,
+                conversation_id=None,
+                conversation_history=[],
+                runtime_context=runtime_context,
+                streaming=False
+            )
+
+        # Store output in variable if specified
+        if output_variable:
+            execution_state["context"][output_variable] = output
 
         return output
+
+    def _build_agent_input(
+        self,
+        input_mapping: str,
+        execution_state: Dict[str, Any]
+    ) -> str:
+        """
+        Build agent input message from input mapping.
+
+        Input mapping format (YAML-like):
+        message: {{previous_node.output}}
+        context: {{workflow.context}}
+        user_data: {{trigger.payload}}
+
+        If no mapping, uses user_message from context.
+        """
+        if not input_mapping or not input_mapping.strip():
+            return execution_state["context"].get("user_message", "")
+
+        # Parse input mapping
+        parts = []
+        for line in input_mapping.strip().split("\n"):
+            line = line.strip()
+            if not line or ":" not in line:
+                continue
+
+            key, value = line.split(":", 1)
+            key = key.strip()
+            value = value.strip()
+
+            # Interpolate variables in value
+            interpolated_value = self._interpolate_variables(value, execution_state["context"])
+
+            # Also check workflow outputs
+            if interpolated_value == value and "{{" in value:
+                # Try to resolve from outputs
+                import re
+                pattern = r'\{\{([^}]+)\}\}'
+                match = re.search(pattern, value)
+                if match:
+                    var_path = match.group(1).strip()
+                    # Check if referencing a node output
+                    if var_path in execution_state["outputs"]:
+                        interpolated_value = str(execution_state["outputs"][var_path])
+                    elif "." in var_path:
+                        # Handle nested paths like previous_node.output
+                        first_part = var_path.split(".")[0]
+                        if first_part in execution_state["outputs"]:
+                            interpolated_value = str(execution_state["outputs"][first_part])
+
+            parts.append(f"{key}: {interpolated_value}")
+
+        if parts:
+            return "\n".join(parts)
+
+        # Fallback to user message
+        return execution_state["context"].get("user_message", "")
 
     async def _execute_mcp_node(
         self,

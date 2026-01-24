@@ -166,15 +166,43 @@ WhileNode.displayName = 'WhileNode'
 
 // Agent Node (Priority 8)
 export const AgentNode = memo(({ data }: NodeProps) => {
+  const agentName = data?.agentName || 'Select Agent'
+  const agentType = data?.agentType || 'simple'
+  const workflowPattern = data?.workflowPattern
+  const isWorkflow = agentType === 'workflow'
+
+  // Pattern display names
+  const patternLabels: Record<string, string> = {
+    chain: 'Chain',
+    parallel: 'Parallel',
+    router: 'Router',
+    orchestrator: 'Orchestrator',
+    evaluator_optimizer: 'Eval-Opt',
+    agents_as_tools: 'Tools',
+  }
+
   return (
-    <div className={`${baseNodeClass} border-blue-600`}>
+    <div className={`${baseNodeClass} ${isWorkflow ? 'border-purple-600' : 'border-blue-600'} min-w-[180px]`}>
       <Handle type="target" position={Position.Left} />
       <Handle type="source" position={Position.Right} />
       <div className="flex items-center gap-2">
-        <Bot className="h-5 w-5 text-blue-600" />
-        <div>
-          <div className="text-sm font-bold">Agent</div>
-          <div className="text-xs text-gray-500">AI agent execution</div>
+        <Bot className={`h-5 w-5 ${isWorkflow ? 'text-purple-600' : 'text-blue-600'}`} />
+        <div className="flex-1 min-w-0">
+          <div className="text-sm font-bold truncate">{agentName}</div>
+          <div className="flex items-center gap-1 mt-0.5">
+            <span className={`text-[10px] px-1.5 py-0.5 rounded ${
+              isWorkflow
+                ? 'bg-purple-100 text-purple-700'
+                : 'bg-blue-100 text-blue-700'
+            }`}>
+              {isWorkflow ? 'Workflow' : 'Simple'}
+            </span>
+            {isWorkflow && workflowPattern && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-600">
+                {patternLabels[workflowPattern] || workflowPattern}
+              </span>
+            )}
+          </div>
         </div>
       </div>
     </div>

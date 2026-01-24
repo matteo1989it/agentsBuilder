@@ -1,24 +1,27 @@
 """
-Agent runtime using LangGraph.
+Agent runtime using LiteLLM.
 
 Executes agents with:
 - Variable interpolation in prompts
-- Model provider selection
+- Model provider selection (100+ providers via LiteLLM)
 - Tool execution (MCP servers)
 - State management
 - Streaming support
 """
 import logging
-from typing import AsyncIterator, Dict, Any, List, Optional, Callable
+from typing import AsyncIterator, Dict, Any, List, Optional
 from datetime import datetime
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
-from langchain.tools import StructuredTool
-from langchain.agents import AgentExecutor, create_openai_functions_agent
-from langchain.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
-from app.agents.providers import get_model_provider, stream_chat_response, get_chat_response
+from app.agents.litellm_providers import (
+    chat_completion as litellm_chat_completion,
+    stream_chat_completion as litellm_stream_completion,
+    execute_with_tools as litellm_execute_with_tools,
+    mcp_tool_to_litellm_tool,
+    ToolCallEvent
+)
+from app.agents.events import AgentEvent, AgentEventType
 from app.variables.service import VariableService
 from app.variables.interpolation import VariableInterpolator
 from app.models.conversation import Message
@@ -26,6 +29,7 @@ from app.mcp.client import mcp_manager, MCPClient
 from app.mcp.models import MCPServerConfig
 from app.rag.service import get_rag_service
 from app.services.provider_credentials import get_provider_credentials
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +42,7 @@ class AgentRuntime:
     1. Load agent configuration
     2. Build variable context
     3. Interpolate system prompt
-    4. Execute with model provider
+    4. Execute with model provider (LiteLLM)
     5. Stream response tokens
     """
 
@@ -54,40 +58,35 @@ class AgentRuntime:
         self.interpolator = VariableInterpolator()
         self._mcp_clients: Dict[str, MCPClient] = {}
 
-    async def _initialize_mcp_tools(self, agent: Dict[str, Any]) -> List[StructuredTool]:
+    async def _get_mcp_clients_and_tools(
+        self,
+        agent: Dict[str, Any]
+    ) -> tuple[Dict[str, MCPClient], list]:
         """
-        Initialize MCP tools for an agent.
-
-        Supports both STDIO and HTTP transport types:
-        - STDIO: Spawns subprocess using command/args/env/cwd
-        - HTTP: Connects to remote server using url/headers/timeout
+        Get MCP clients and their raw tools for LiteLLM execution.
 
         Args:
             agent: Agent document from MongoDB
 
         Returns:
-            List of LangChain StructuredTool objects
+            Tuple of (mcp_clients dict, list of MCPTool objects)
         """
-        tools = []
+        mcp_clients: Dict[str, MCPClient] = {}
+        all_tools = []
         agent_tools_config = agent.get("tools", [])
 
         for tool_config in agent_tools_config:
             tool_type = tool_config.get("type")
 
-            # Only handle MCP servers
             if tool_type != "mcp_server":
-                logger.warning(f"Unsupported tool type: {tool_type}")
                 continue
 
             tool_name = tool_config.get("name")
             server_config_dict = tool_config.get("config", {})
 
             try:
-                # Build MCPServerConfig from stored config
-                # The config may have either STDIO or HTTP fields
                 config_data = {"name": tool_name}
 
-                # Check for STDIO transport (command-based)
                 if "command" in server_config_dict:
                     config_data["transport"] = "stdio"
                     config_data["command"] = server_config_dict.get("command")
@@ -96,7 +95,6 @@ class AgentRuntime:
                         config_data["env"] = server_config_dict["env"]
                     if "cwd" in server_config_dict:
                         config_data["cwd"] = server_config_dict["cwd"]
-                # Check for HTTP transport (url-based)
                 elif "url" in server_config_dict:
                     config_data["transport"] = "http"
                     config_data["url"] = server_config_dict.get("url")
@@ -108,47 +106,19 @@ class AgentRuntime:
                     logger.error(f"Invalid MCP config for '{tool_name}': missing 'command' or 'url'")
                     continue
 
-                # Create server config
                 server_config = MCPServerConfig(**config_data)
-
-                # Get or create MCP client
                 mcp_client = mcp_manager.get_client(tool_name, server_config)
+                mcp_clients[tool_name] = mcp_client
 
-                # Discover tools from server
+                # Discover tools
                 mcp_tools = await mcp_client.discover_tools()
-                logger.info(f"Discovered {len(mcp_tools)} tools from MCP server: {tool_name} ({server_config.transport})")
-
-                # Create LangChain tools for each MCP tool
-                for mcp_tool in mcp_tools:
-                    # Create async function that calls the MCP tool
-                    # Use default args to capture current values in closure
-                    async def call_mcp_tool(
-                        client=mcp_client,
-                        tool_name=mcp_tool.name,
-                        **kwargs
-                    ):
-                        """Call MCP tool with parameters."""
-                        result = await client.call_tool(tool_name, kwargs)
-                        # Handle different result formats
-                        if isinstance(result, dict):
-                            return result.get("data", result)
-                        return result
-
-                    # Create StructuredTool
-                    langchain_tool = StructuredTool.from_function(
-                        coroutine=call_mcp_tool,
-                        name=mcp_tool.name,
-                        description=mcp_tool.description,
-                        return_direct=False
-                    )
-
-                    tools.append(langchain_tool)
+                all_tools.extend(mcp_tools)
+                logger.info(f"Discovered {len(mcp_tools)} tools from MCP server: {tool_name}")
 
             except Exception as e:
                 logger.error(f"Failed to initialize MCP server '{tool_name}': {e}")
-                # Continue with other tools even if one fails
 
-        return tools
+        return mcp_clients, all_tools
 
     async def execute_agent(
         self,
@@ -159,7 +129,7 @@ class AgentRuntime:
         conversation_history: Optional[List[Message]] = None,
         runtime_context: Optional[Dict[str, Any]] = None,
         streaming: bool = True
-    ) -> AsyncIterator[str] | str:
+    ) -> AsyncIterator[AgentEvent] | str:
         """
         Execute agent with user message.
 
@@ -173,10 +143,10 @@ class AgentRuntime:
             streaming: Enable streaming mode
 
         Yields:
-            Response tokens (if streaming=True)
+            AgentEvent objects (if streaming=True)
 
         Returns:
-            Complete response (if streaming=False)
+            Complete response string (if streaming=False)
 
         Raises:
             ValueError: If agent not found or configuration invalid
@@ -194,11 +164,12 @@ class AgentRuntime:
         org_id = str(user["org_id"])
 
         logger.info(f"Executing agent '{agent['name']}' for user {user.get('email')}")
+
         # Check if this is a workflow agent
         if agent.get("type") == "workflow":
             # Delegate to workflow engine
             from app.workflows.engine import get_workflow_engine
-            
+
             workflow_engine = get_workflow_engine(self.db)
             result = await workflow_engine.execute_workflow(
                 workflow_agent_id=agent_id,
@@ -208,16 +179,14 @@ class AgentRuntime:
                 conversation_history=conversation_history or [],
                 initial_context=runtime_context
             )
-            
+
             # Return based on streaming mode
             if streaming:
-                # Yield the complete result
                 async def stream_result():
-                    yield result
+                    yield AgentEvent.chunk(result)
                 return stream_result()
             else:
                 return result
-
 
         # Build variable context
         context = await self.variable_service.build_context(
@@ -313,31 +282,19 @@ class AgentRuntime:
             "content": user_message
         })
 
-        # Get model provider
+        # Get model configuration
         model_config = agent.get("model_config", {})
         provider = model_config.get("provider", "openai")
         model_name = model_config.get("model", "gpt-4-turbo-preview")
         temperature = model_config.get("temperature", 0.7)
         max_tokens = model_config.get("max_tokens")
 
-        try:
-            workspace_id = None
-            if runtime_context and runtime_context.get("workspace_id"):
-                workspace_id = runtime_context.get("workspace_id")
-
-            credentials = await get_provider_credentials(self.db, org_id, workspace_id)
-
-            model = get_model_provider(
-                provider=provider,
-                model=model_name,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                streaming=streaming,
-                credentials=credentials.get(provider)
-            )
-        except Exception as e:
-            logger.error(f"Failed to initialize model provider: {e}")
-            raise ValueError(f"Model provider error: {str(e)}")
+        # Get credentials
+        workspace_id = None
+        if runtime_context and runtime_context.get("workspace_id"):
+            workspace_id = runtime_context.get("workspace_id")
+        credentials = await get_provider_credentials(self.db, org_id, workspace_id)
+        provider_credentials = credentials.get(provider)
 
         # Check if agent has tools
         tool_use_config = agent.get("tool_use_config", {})
@@ -348,133 +305,183 @@ class AgentRuntime:
         if tools_enabled and allowlist:
             agent_tools_config = [tool for tool in agent_tools_config if tool.get("name") in allowlist]
 
-        if tools_enabled and agent_tools_config:
-            # Initialize MCP tools
-            tools = await self._initialize_mcp_tools(agent)
+        logger.info(f"Using LiteLLM for agent execution (provider={provider}, model={model_name})")
 
-            if tools:
-                logger.info(f"Agent has {len(tools)} tools available")
-                # Use agent executor with tools
-                return await self._execute_with_tools(
-                    model, messages, tools, streaming
+        # Build usage tracking context
+        usage_context = {
+            "org_id": org_id,
+            "user_id": user_id,
+            "agent_id": agent_id,
+            "conversation_id": conversation_id,
+            "usage_type": "agent"
+        }
+
+        if tools_enabled and agent_tools_config:
+            # Get MCP clients and tools for LiteLLM
+            mcp_clients, mcp_tools = await self._get_mcp_clients_and_tools(agent)
+
+            if mcp_tools:
+                logger.info(f"Agent has {len(mcp_tools)} tools available")
+                return self._execute_with_tools_litellm(
+                    provider=provider,
+                    model=model_name,
+                    messages=messages,
+                    mcp_tools=mcp_tools,
+                    mcp_clients=mcp_clients,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    credentials=provider_credentials,
+                    streaming=streaming,
+                    usage_context=usage_context
                 )
 
-        # Execute without tools (direct chat)
+        # Execute without tools using LiteLLM
         if streaming:
-            return self._stream_response(model, messages)
-        else:
-            return await get_chat_response(model, messages)
-
-    async def _execute_with_tools(
-        self,
-        model,
-        messages: List[Dict[str, str]],
-        tools: List[StructuredTool],
-        streaming: bool = False
-    ) -> AsyncIterator[str] | str:
-        """
-        Execute agent with tool support using LangChain agent executor.
-
-        Args:
-            model: LangChain chat model
-            messages: Chat messages
-            tools: List of tools
-            streaming: Enable streaming (simplified for tools)
-
-        Returns:
-            Agent response (streaming not fully supported with tools yet)
-        """
-        try:
-            # Extract system message and chat history
-            system_message = None
-            chat_history = []
-
-            for msg in messages:
-                if msg["role"] == "system":
-                    system_message = msg["content"]
-                elif msg["role"] in ["user", "assistant"]:
-                    chat_history.append(msg)
-
-            # Build prompt template for agent
-            prompt_messages = []
-            if system_message:
-                prompt_messages.append(("system", system_message))
-
-            prompt_messages.extend([
-                MessagesPlaceholder(variable_name="chat_history"),
-                ("human", "{input}"),
-                MessagesPlaceholder(variable_name="agent_scratchpad"),
-            ])
-
-            prompt = ChatPromptTemplate.from_messages(prompt_messages)
-
-            # Create OpenAI functions agent
-            agent = create_openai_functions_agent(model, tools, prompt)
-
-            # Create agent executor
-            agent_executor = AgentExecutor(
-                agent=agent,
-                tools=tools,
-                verbose=True,
-                handle_parsing_errors=True,
-                max_iterations=10
+            return self._stream_response_litellm(
+                provider=provider,
+                model=model_name,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                credentials=provider_credentials,
+                usage_context=usage_context
             )
+        else:
+            response = await litellm_chat_completion(
+                provider=provider,
+                model=model_name,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                credentials=provider_credentials,
+                usage_context=usage_context
+            )
+            return response.choices[0].message.content
 
-            # Convert chat history to LangChain messages
-            langchain_history = []
-            for msg in chat_history[:-1]:  # Exclude last message (current input)
-                if msg["role"] == "user":
-                    langchain_history.append(HumanMessage(content=msg["content"]))
-                elif msg["role"] == "assistant":
-                    langchain_history.append(AIMessage(content=msg["content"]))
-
-            # Get current user input
-            current_input = chat_history[-1]["content"] if chat_history else ""
-
-            # Execute agent
-            logger.info("Executing agent with tools...")
-            result = await agent_executor.ainvoke({
-                "input": current_input,
-                "chat_history": langchain_history
-            })
-
-            # Extract output
-            output = result.get("output", "")
-            logger.info(f"Agent execution completed with tools")
-
-            # For now, return full output (streaming with tools is complex)
-            if streaming:
-                # Simulate streaming by yielding output
-                async def stream_output():
-                    yield output
-                return stream_output()
-            else:
-                return output
-
-        except Exception as e:
-            logger.error(f"Error executing agent with tools: {e}")
-            raise
-
-    async def _stream_response(
+    async def _execute_with_tools_litellm(
         self,
-        model,
-        messages: List[Dict[str, str]]
-    ) -> AsyncIterator[str]:
+        provider: str,
+        model: str,
+        messages: List[Dict[str, str]],
+        mcp_tools: List,
+        mcp_clients: Dict[str, MCPClient],
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        credentials: Optional[Dict[str, Any]] = None,
+        streaming: bool = True,
+        usage_context: Optional[Dict[str, Any]] = None,
+        emit_tool_events: bool = True
+    ) -> AsyncIterator[AgentEvent]:
         """
-        Stream response from model.
+        Execute agent with tools using LiteLLM native tool calling.
 
         Args:
-            model: LangChain chat model
+            provider: Model provider name
+            model: Model name
             messages: Chat messages
+            mcp_tools: List of MCP tool objects
+            mcp_clients: Dict of MCP clients keyed by server name
+            temperature: Sampling temperature
+            max_tokens: Max tokens to generate
+            credentials: Optional API credentials
+            streaming: Enable streaming mode
+            usage_context: Optional dict for usage tracking
+            emit_tool_events: Whether to emit tool_call events (default True)
 
         Yields:
-            Response tokens
+            AgentEvent objects for content chunks and tool execution
+        """
+        # Build tool executor function
+        async def tool_executor(tool_name: str, arguments: Dict[str, Any]) -> Any:
+            """Execute an MCP tool by name."""
+            # Find the right client for this tool
+            for client in mcp_clients.values():
+                try:
+                    tools = await client.discover_tools()
+                    tool_names = [t.name for t in tools]
+                    if tool_name in tool_names:
+                        logger.info(f"Executing MCP tool: {tool_name}({arguments})")
+                        result = await client.call_tool(tool_name, arguments)
+                        return result
+                except Exception as e:
+                    logger.warning(f"Error checking tool in client: {e}")
+                    continue
+
+            return {"error": f"Tool '{tool_name}' not found in any MCP server"}
+
+        # Execute with LiteLLM tool calling loop
+        async for event in litellm_execute_with_tools(
+            provider=provider,
+            model=model,
+            messages=messages,
+            tools=mcp_tools,
+            tool_executor=tool_executor,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            credentials=credentials,
+            max_iterations=10,
+            usage_context=usage_context
+        ):
+            if event.type == "content":
+                # Final content - yield as chunk event
+                yield AgentEvent.chunk(event.content)
+            elif event.type == "tool_call":
+                # Yield tool call start event for UI visibility
+                logger.info(f"Tool call: {event.tool_name}({event.arguments})")
+                if emit_tool_events:
+                    yield AgentEvent.tool_call_start(
+                        tool_name=event.tool_name,
+                        arguments=event.arguments or {},
+                        tool_call_id=event.tool_call_id
+                    )
+            elif event.type == "tool_result":
+                # Yield tool result event for UI visibility
+                logger.debug(f"Tool result for {event.tool_name}: {event.result[:100] if event.result else 'None'}...")
+                if emit_tool_events:
+                    yield AgentEvent.tool_call_end(
+                        tool_name=event.tool_name,
+                        result=event.result,
+                        tool_call_id=event.tool_call_id
+                    )
+
+    async def _stream_response_litellm(
+        self,
+        provider: str,
+        model: str,
+        messages: List[Dict[str, str]],
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        credentials: Optional[Dict[str, Any]] = None,
+        usage_context: Optional[Dict[str, Any]] = None
+    ) -> AsyncIterator[AgentEvent]:
+        """
+        Stream response from model using LiteLLM.
+
+        Args:
+            provider: Model provider name
+            model: Model name
+            messages: Chat messages
+            temperature: Sampling temperature
+            max_tokens: Max tokens to generate
+            credentials: Optional API credentials
+            usage_context: Optional dict for usage tracking
+
+        Yields:
+            AgentEvent objects with content chunks
         """
         try:
-            async for token in stream_chat_response(model, messages):
-                yield token
+            async for token in litellm_stream_completion(
+                provider=provider,
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                credentials=credentials,
+                usage_context=usage_context
+            ):
+                yield AgentEvent.chunk(token)
         except Exception as e:
-            logger.error(f"Error during streaming: {e}")
+            logger.error(f"Error during LiteLLM streaming: {e}")
             raise
 
     async def create_or_get_conversation(
@@ -548,12 +555,11 @@ class AgentRuntime:
             }
         )
 
-
         # Index message in ElasticSearch for search
         try:
             from app.utils.database import db_manager
             from app.search.service import get_search_service
-            
+
             # Get conversation details for indexing
             conv = await self.db.conversations.find_one({"_id": ObjectId(conversation_id)})
             if conv:
@@ -569,6 +575,7 @@ class AgentRuntime:
         except Exception as e:
             logger.warning(f"Failed to index message in ElasticSearch: {e}")
             # Don't fail the operation if indexing fails
+
         logger.debug(f"Added {role} message to conversation {conversation_id}")
 
     async def get_conversation_history(

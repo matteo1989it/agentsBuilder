@@ -31,6 +31,11 @@ class PyObjectId(ObjectId):
     def __get_pydantic_json_schema__(cls, _core_schema, handler):
         return {"type": "string"}
 
+class AuthenticatedUser(BaseModel):
+    """Docstring per AuthenticatedUser"""
+    _id: str
+    org_id: str
+
 
 class UserBase(BaseModel):
     """Base user model with common fields."""

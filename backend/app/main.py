@@ -13,10 +13,11 @@ from fastapi.responses import JSONResponse
 from app.config import settings
 from app.utils.logging import setup_logging
 from app.utils.database import connect_to_databases, close_database_connections
-from app.api.routes import users, agents, variables, chat, documents, search, mcp_servers, workflows, monitoring, nodes
+from app.api.routes import users, agents, variables, chat, documents, folders, search, mcp_servers, workflows, monitoring, nodes
 from app.api.routes import settings as settings_routes
 from app.api.routes import orchestrator
 from app.api.routes import llm
+from app.usage import routes as usage_routes
 from app.middleware.rate_limit import RateLimitMiddleware
 
 # Setup logging
@@ -45,7 +46,40 @@ async def lifespan(app: FastAPI):
         from app.nodes import initialize_node_system
         initialize_node_system()
         logger.info("Node system initialized")
-        
+
+        # Initialize LiteLLM router if enabled
+        if settings.USE_LITELLM:
+            from app.agents.litellm_providers import configure_router, get_default_router_config
+            try:
+                config = get_default_router_config()
+                if config["model_list"]:
+                    configure_router(
+                        model_configs=config["model_list"],
+                        fallbacks=config["fallbacks"],
+                        routing_strategy=config["routing_strategy"],
+                        num_retries=config["num_retries"]
+                    )
+                    logger.info(f"LiteLLM router initialized with {len(config['model_list'])} model deployments")
+                else:
+                    logger.warning("LiteLLM enabled but no API keys configured - router not initialized")
+            except Exception as e:
+                logger.error(f"Failed to initialize LiteLLM router: {e}")
+                # Don't fail startup, LiteLLM can work without router
+
+        # Initialize usage tracking
+        try:
+            from app.utils.database import db_manager
+            from app.usage.service import get_usage_service
+            from app.usage.callbacks import initialize_usage_callback
+
+            usage_service = get_usage_service(db_manager.mongodb)
+            await usage_service.ensure_indexes()
+            initialize_usage_callback(usage_service)
+            logger.info("Usage tracking initialized")
+        except Exception as e:
+            logger.error(f"Failed to initialize usage tracking: {e}")
+            # Don't fail startup if usage tracking fails
+
         logger.info("Application startup complete")
     except Exception as e:
         logger.error(f"Failed to start application: {e}")
@@ -104,6 +138,7 @@ app.include_router(users.router)
 app.include_router(agents.router)
 app.include_router(variables.router)
 app.include_router(documents.router)
+app.include_router(folders.router)
 app.include_router(chat.router)
 app.include_router(search.router)
 app.include_router(mcp_servers.router)
@@ -112,6 +147,7 @@ app.include_router(monitoring.router)
 app.include_router(nodes.router)
 app.include_router(orchestrator.router)
 app.include_router(llm.router)
+app.include_router(usage_routes.router)
 app.include_router(settings_routes.router)
 app.include_router(settings_routes.providers_router)
 
@@ -172,6 +208,12 @@ async def detailed_health_check():
     except Exception as e:
         health_status["services"]["qdrant"] = f"error: {str(e)}"
         health_status["status"] = "degraded"
+
+    # Check LiteLLM router
+    if settings.USE_LITELLM:
+        from app.agents.litellm_providers import get_router
+        router = get_router()
+        health_status["services"]["litellm"] = "configured" if router else "not configured"
 
     return health_status
 

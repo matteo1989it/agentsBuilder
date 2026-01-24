@@ -15,7 +15,14 @@ from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File,
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 
-from app.models.document import Document, DocumentCreate
+from app.models.document import (
+    Document,
+    DocumentCreate,
+    DocumentUpdate,
+    DocumentMove,
+    DocumentBulkTag,
+    DocumentTag,
+)
 from app.auth.dependencies import require_auth, require_admin
 from app.utils.database import get_mongodb
 from app.config import settings
@@ -460,3 +467,335 @@ async def delete_document(
     await db.documents.delete_one({"_id": doc_oid})
 
     logger.info(f"Document deleted: {document['filename']} by {current_user['email']}")
+
+
+@router.put("/{document_id}", response_model=Document)
+async def update_document(
+    document_id: str,
+    update_data: DocumentUpdate,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    Update a document's metadata, folder, tags, or favorite status.
+
+    Args:
+        document_id: Document ID
+        update_data: Fields to update
+        current_user: Authenticated user
+        db: MongoDB database
+
+    Returns:
+        Updated document
+    """
+    try:
+        doc_oid = ObjectId(document_id)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid document ID format"
+        )
+
+    document = await db.documents.find_one({"_id": doc_oid})
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found"
+        )
+
+    # Check access via agent
+    agent_id = str(document["agent_id"])
+    agent = await db.agents.find_one({"_id": document["agent_id"]})
+
+    if not agent:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Associated agent not found"
+        )
+
+    if current_user["role"] != "admin":
+        if agent_id not in current_user.get("agent_access", []):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied to this document"
+            )
+
+    if str(agent["org_id"]) != current_user["org_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied to this document"
+        )
+
+    # Build update dict
+    update_dict = update_data.model_dump(exclude_unset=True)
+
+    # Convert tags to dict format for MongoDB
+    if "tags" in update_dict and update_dict["tags"]:
+        update_dict["tags"] = [tag.model_dump() if hasattr(tag, 'model_dump') else tag for tag in update_dict["tags"]]
+
+    if update_dict:
+        await db.documents.update_one(
+            {"_id": doc_oid},
+            {"$set": update_dict}
+        )
+
+    updated_doc = await db.documents.find_one({"_id": doc_oid})
+    return serialize_document(updated_doc)
+
+
+@router.put("/{document_id}/favorite", response_model=Document)
+async def toggle_favorite(
+    document_id: str,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    Toggle document favorite status.
+
+    Args:
+        document_id: Document ID
+        current_user: Authenticated user
+        db: MongoDB database
+
+    Returns:
+        Updated document
+    """
+    try:
+        doc_oid = ObjectId(document_id)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid document ID format"
+        )
+
+    document = await db.documents.find_one({"_id": doc_oid})
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found"
+        )
+
+    # Check access
+    agent_id = str(document["agent_id"])
+    agent = await db.agents.find_one({"_id": document["agent_id"]})
+
+    if not agent or str(agent["org_id"]) != current_user["org_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied"
+        )
+
+    if current_user["role"] != "admin":
+        if agent_id not in current_user.get("agent_access", []):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied"
+            )
+
+    # Toggle favorite
+    new_value = not document.get("is_favorite", False)
+    await db.documents.update_one(
+        {"_id": doc_oid},
+        {"$set": {"is_favorite": new_value}}
+    )
+
+    updated_doc = await db.documents.find_one({"_id": doc_oid})
+    return serialize_document(updated_doc)
+
+
+@router.post("/move", response_model=List[Document])
+async def move_documents(
+    move_data: DocumentMove,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    Move multiple documents to a folder.
+
+    Args:
+        move_data: Document IDs and target folder
+        current_user: Authenticated user
+        db: MongoDB database
+
+    Returns:
+        List of updated documents
+    """
+    # Validate folder exists (if not moving to root)
+    if move_data.folder_id:
+        folder = await db.folders.find_one({
+            "_id": ObjectId(move_data.folder_id),
+            "org_id": current_user["org_id"]
+        })
+        if not folder:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Target folder not found"
+            )
+
+    updated_docs = []
+
+    for doc_id in move_data.document_ids:
+        try:
+            doc_oid = ObjectId(doc_id)
+        except Exception:
+            continue
+
+        document = await db.documents.find_one({"_id": doc_oid})
+        if not document:
+            continue
+
+        # Check access
+        agent = await db.agents.find_one({"_id": document["agent_id"]})
+        if not agent or str(agent["org_id"]) != current_user["org_id"]:
+            continue
+
+        if current_user["role"] != "admin":
+            if str(document["agent_id"]) not in current_user.get("agent_access", []):
+                continue
+
+        # Move document
+        await db.documents.update_one(
+            {"_id": doc_oid},
+            {"$set": {"folder_id": move_data.folder_id}}
+        )
+
+        updated_doc = await db.documents.find_one({"_id": doc_oid})
+        updated_docs.append(serialize_document(updated_doc))
+
+    logger.info(f"Moved {len(updated_docs)} documents to folder {move_data.folder_id}")
+
+    return updated_docs
+
+
+@router.post("/tags", response_model=List[Document])
+async def bulk_tag_documents(
+    tag_data: DocumentBulkTag,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    Apply tags to multiple documents.
+
+    Modes:
+    - add: Add tags to existing tags
+    - replace: Replace all tags with new tags
+    - remove: Remove specified tags
+
+    Args:
+        tag_data: Document IDs, tags, and mode
+        current_user: Authenticated user
+        db: MongoDB database
+
+    Returns:
+        List of updated documents
+    """
+    updated_docs = []
+    tags_dicts = [tag.model_dump() for tag in tag_data.tags]
+
+    for doc_id in tag_data.document_ids:
+        try:
+            doc_oid = ObjectId(doc_id)
+        except Exception:
+            continue
+
+        document = await db.documents.find_one({"_id": doc_oid})
+        if not document:
+            continue
+
+        # Check access
+        agent = await db.agents.find_one({"_id": document["agent_id"]})
+        if not agent or str(agent["org_id"]) != current_user["org_id"]:
+            continue
+
+        if current_user["role"] != "admin":
+            if str(document["agent_id"]) not in current_user.get("agent_access", []):
+                continue
+
+        # Apply tags based on mode
+        existing_tags = document.get("tags", [])
+
+        if tag_data.mode == "replace":
+            new_tags = tags_dicts
+        elif tag_data.mode == "remove":
+            tag_names_to_remove = {t["name"] for t in tags_dicts}
+            new_tags = [t for t in existing_tags if t["name"] not in tag_names_to_remove]
+        else:  # add
+            existing_names = {t["name"] for t in existing_tags}
+            new_tags = existing_tags + [t for t in tags_dicts if t["name"] not in existing_names]
+
+        await db.documents.update_one(
+            {"_id": doc_oid},
+            {"$set": {"tags": new_tags}}
+        )
+
+        updated_doc = await db.documents.find_one({"_id": doc_oid})
+        updated_docs.append(serialize_document(updated_doc))
+
+    logger.info(f"Tagged {len(updated_docs)} documents (mode: {tag_data.mode})")
+
+    return updated_docs
+
+
+@router.get("/favorites", response_model=List[Document])
+async def list_favorites(
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    List all favorite documents.
+
+    Args:
+        current_user: Authenticated user
+        db: MongoDB database
+
+    Returns:
+        List of favorite documents
+    """
+    # Get accessible agent IDs
+    if current_user["role"] == "admin":
+        org_agents = await db.agents.find(
+            {"org_id": ObjectId(current_user["org_id"])}
+        ).to_list(length=1000)
+        agent_ids = [agent["_id"] for agent in org_agents]
+    else:
+        agent_ids = [ObjectId(aid) for aid in current_user.get("agent_access", [])]
+
+    documents = await db.documents.find({
+        "agent_id": {"$in": agent_ids},
+        "is_favorite": True
+    }).sort("uploaded_at", -1).to_list(length=1000)
+
+    return [serialize_document(doc) for doc in documents]
+
+
+@router.get("/recent", response_model=List[Document])
+async def list_recent(
+    limit: int = 10,
+    current_user: Dict[str, Any] = Depends(require_auth),
+    db: AsyncIOMotorDatabase = Depends(get_mongodb)
+):
+    """
+    List recently uploaded documents.
+
+    Args:
+        limit: Maximum number of documents (default: 10)
+        current_user: Authenticated user
+        db: MongoDB database
+
+    Returns:
+        List of recent documents
+    """
+    # Get accessible agent IDs
+    if current_user["role"] == "admin":
+        org_agents = await db.agents.find(
+            {"org_id": ObjectId(current_user["org_id"])}
+        ).to_list(length=1000)
+        agent_ids = [agent["_id"] for agent in org_agents]
+    else:
+        agent_ids = [ObjectId(aid) for aid in current_user.get("agent_access", [])]
+
+    documents = await db.documents.find({
+        "agent_id": {"$in": agent_ids}
+    }).sort("uploaded_at", -1).limit(min(limit, 50)).to_list(length=limit)
+
+    return [serialize_document(doc) for doc in documents]

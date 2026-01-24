@@ -31,25 +31,12 @@ services:
       - ai_agent_network
     restart: unless-stopped
 
-  ollama:
-    image: ollama/ollama:latest
-    container_name: ai_agent_ollama
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama_data:/root/.ollama
-    networks:
-      - ai_agent_network
-    restart: unless-stopped
-
 volumes:
   es_data:
     driver: local
   qdrant_data:
     driver: local
-  ollama_data:
-    driver: local
-
+  
 networks:
   ai_agent_network:
     driver: bridge

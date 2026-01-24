@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft, Save, Loader2 } from 'lucide-react'
 import Link from 'next/link'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -16,10 +16,12 @@ import { WizardProgress } from '@/components/ui/wizard-progress'
 import { VariableManager } from '@/components/editor/VariableManager'
 import { EnhancedSystemPrompt } from '@/components/editor/EnhancedSystemPrompt'
 import { MCPToolSelector } from '@/components/agent/mcp-tool-selector'
+import { LiteLLMModelSelector } from '@/components/agent/litellm-model-selector'
+import { WorkflowPatternSelector } from '@/components/agent/workflow-pattern-selector'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { apiClient } from '@/lib/api'
-import type { CreateAgentRequest, ModelConfig, ToolConfig, MemoryConfig, ToolUseConfig } from '@/types'
+import type { CreateAgentRequest, ModelConfig, ToolConfig, MemoryConfig, ToolUseConfig, WorkflowConfig } from '@/types'
 
 export default function NewAgentPage() {
   const router = useRouter()
@@ -27,13 +29,18 @@ export default function NewAgentPage() {
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [agentId] = useState<string | undefined>(undefined)
-  // Wizard steps: mapping of step keys to UI sections
-  const STEP_KEYS = ['basic','prompt','model','tools','memory','variables'] as const
+  // Wizard steps: mapping of step keys to UI sections - workflow step added when type is 'workflow'
   const [step, setStep] = useState<number>(0)
 
   // Form state
   const [name, setName] = useState('')
-  const [type, setType] = useState<'single' | 'workflow'>('single')
+  const [type, setType] = useState<'simple' | 'workflow'>('simple')
+  const [workflowConfig, setWorkflowConfig] = useState<WorkflowConfig | undefined>(undefined)
+
+  // Dynamic step keys based on type
+  const STEP_KEYS = type === 'workflow'
+    ? ['basic','workflow','model','tools','memory','variables'] as const
+    : ['basic','prompt','model','tools','memory','variables'] as const
   const [systemPrompt, setSystemPrompt] = useState(
     `You are a helpful AI assistant.
     
@@ -47,18 +54,10 @@ export default function NewAgentPage() {
   )
 
   // Model configuration
-  const [provider, setProvider] = useState<'openai' | 'anthropic' | 'ollama'>('openai')
-  const [model, setModel] = useState('gpt-4-turbo-preview')
+  const [provider, setProvider] = useState('openai')
+  const [model, setModel] = useState('gpt-4-turbo')
   const [temperature, setTemperature] = useState('0.7')
   const [maxTokens, setMaxTokens] = useState('')
-
-  // Fetch models based on provider
-  const { data: providerModels = [], isLoading: modelsLoading } = useQuery({
-    queryKey: ['provider-models', provider],
-    queryFn: () => apiClient.getProviderModels(provider),
-    enabled: !!provider,
-    staleTime: 5 * 60 * 1000, // 5 minutes
-  })
 
   // Tools and variables
   const [tools, setTools] = useState<ToolConfig[]>([])
@@ -75,12 +74,6 @@ export default function NewAgentPage() {
 
   // RAG settings
   const [ragEnabled, setRagEnabled] = useState(false)
-
-  const modelOptions: Record<string, string[]> = {
-    openai: providerModels.map((m: any) => m.model || m.id),
-    anthropic: providerModels.map((m: any) => m.model || m.id),
-    ollama: providerModels.map((m: any) => m.model || m.id),
-  }
 
   const handleAddRequiredVar = () => {
     if (newVar && !requiredVars.includes(newVar)) {
@@ -141,6 +134,7 @@ export default function NewAgentPage() {
         rag_enabled: ragEnabled,
         required_user_variables: requiredVars,
         optional_user_variables: optionalVars,
+        ...(type === 'workflow' && workflowConfig && { workflow_config: workflowConfig }),
       }
 
       await createAgentMutation.mutateAsync(agentData)
@@ -207,7 +201,11 @@ export default function NewAgentPage() {
   }} className="space-y-4">
         <TabsList>
           <TabsTrigger value="basic">Basic Info</TabsTrigger>
-          <TabsTrigger value="prompt">System Prompt</TabsTrigger>
+          {type === 'workflow' ? (
+            <TabsTrigger value="workflow">Workflow Config</TabsTrigger>
+          ) : (
+            <TabsTrigger value="prompt">System Prompt</TabsTrigger>
+          )}
           <TabsTrigger value="model">Model Config</TabsTrigger>
           <TabsTrigger value="tools">Tools</TabsTrigger>
           <TabsTrigger value="memory">Memory & Tool Controls</TabsTrigger>
@@ -240,29 +238,26 @@ export default function NewAgentPage() {
               <div className="space-y-2">
                 <Label htmlFor="type">Agent Type</Label>
                 <div className="relative">
-                  <Select value={type} onValueChange={(v) => setType(v as 'single' | 'workflow')}>
+                  <Select value={type} onValueChange={(v) => {
+                    setType(v as 'simple' | 'workflow')
+                    setStep(0) // Reset to first step when changing type
+                    if (v === 'simple') {
+                      setWorkflowConfig(undefined)
+                    }
+                  }}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="single">Single Agent</SelectItem>
+                      <SelectItem value="simple">Simple Agent</SelectItem>
                       <SelectItem value="workflow">Multi-Agent Workflow</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Single agents work independently. Workflows orchestrate multiple agents.
+                  Simple agents work independently. Workflows orchestrate multiple agents using various patterns (chain, parallel, router, etc.).
                 </p>
               </div>
-
-              {type === 'workflow' && (
-                <div className="p-4 border rounded-lg bg-muted/50">
-                  <p className="text-sm text-muted-foreground">
-                    Multi-agent workflows are not yet implemented in this UI.
-                    Please create a single agent for now.
-                  </p>
-                </div>
-              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -303,110 +298,54 @@ export default function NewAgentPage() {
             </div>
           </TabsContent>
 
+        {/* Workflow Configuration Tab (only for workflow type) */}
+        <TabsContent value="workflow">
+          <Card>
+            <CardHeader>
+              <CardTitle>Workflow Configuration</CardTitle>
+              <CardDescription>
+                Select a workflow pattern and configure how agents collaborate to complete tasks.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <WorkflowPatternSelector
+                value={workflowConfig}
+                onChange={setWorkflowConfig}
+                orgId={process.env.NEXT_PUBLIC_DEFAULT_ORG_ID || 'default-org'}
+              />
+            </CardContent>
+            <CardFooter className="flex justify-between items-center p-4">
+              <span className="text-sm text-muted-foreground">Step {step+1} of {STEP_KEYS.length}</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setStep((s) => Math.max(0, s-1))} disabled={step === 0}>Back</Button>
+                <Button variant="outline" size="sm" onClick={() => setStep((s) => Math.min(STEP_KEYS.length-1, s+1))}>Next</Button>
+              </div>
+            </CardFooter>
+          </Card>
+        </TabsContent>
+
          {/* Model Config Tab */}
         <TabsContent value="model">
           <Card>
             <CardHeader>
               <CardTitle>Model Configuration</CardTitle>
               <CardDescription>
-                Choose the AI model and configure its parameters
+                Choose the AI model and configure its parameters. Powered by LiteLLM with support for 100+ providers.
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="provider">Model Provider</Label>
-                  <div className="relative">
-                    <Select
-                      value={provider}
-                       onValueChange={(v) => {
-                         setProvider(v as 'openai' | 'anthropic' | 'ollama')
-                         setModel('') // Reset model when provider changes
-                       }}
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="openai">OpenAI</SelectItem>
-                        <SelectItem value="anthropic">Anthropic</SelectItem>
-                        <SelectItem value="ollama">Ollama (Local)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="model">Model</Label>
-                  <div className="relative">
-                    <Select value={model} onValueChange={setModel}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                       <SelectContent>
-                         {providerModels.length > 0 ? (
-                           providerModels.map((m: any) => (
-                             <SelectItem key={m.id || m.model} value={m.id || m.model}>
-                               <div className="flex items-center gap-2">
-                                 <span className="font-medium">{m.name || m.model}</span>
-                                 {m.description && (
-                                   <span className="text-xs text-muted-foreground truncate">
-                                     {m.description}
-                                   </span>
-                                 )}
-                               </div>
-                             </SelectItem>
-                           ))
-                         ) : modelsLoading ? (
-                           <SelectItem disabled>
-                             <div className="flex items-center gap-2">
-                               <Loader2 className="h-4 w-4 animate-spin" />
-                               <span>Loading models...</span>
-                             </div>
-                           </SelectItem>
-                         ) : (
-                           <SelectItem disabled>
-                             No models available
-                           </SelectItem>
-                         )}
-                       </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="temperature">Temperature</Label>
-                  <Input
-                    id="temperature"
-                    type="number"
-                    min="0"
-                    max="2"
-                    step="0.1"
-                    value={temperature}
-                    onChange={(e) => setTemperature(e.target.value)}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Higher = more creative (0-2). Default: 0.7
-                  </p>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="maxTokens">Max Tokens (Optional)</Label>
-                  <Input
-                    id="maxTokens"
-                    type="number"
-                    placeholder="Leave empty for default"
-                    value={maxTokens}
-                    onChange={(e) => setMaxTokens(e.target.value)}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Maximum response length
-                  </p>
-                </div>
-              </div>
-              </CardContent>
+            <CardContent>
+              <LiteLLMModelSelector
+                provider={provider}
+                model={model}
+                temperature={temperature}
+                maxTokens={maxTokens}
+                onProviderChange={setProvider}
+                onModelChange={setModel}
+                onTemperatureChange={setTemperature}
+                onMaxTokensChange={setMaxTokens}
+                showModelInfo={true}
+              />
+            </CardContent>
             <CardFooter className="flex justify-between items-center p-4">
               <span className="text-sm text-muted-foreground">Step {step+1} of {STEP_KEYS.length}</span>
               <div className="flex gap-2">

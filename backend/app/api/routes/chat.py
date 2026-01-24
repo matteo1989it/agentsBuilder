@@ -6,6 +6,7 @@ Real-time chat with agents via WebSocket with:
 - Conversation persistence
 - Variable interpolation
 - Multi-model support
+- Tool execution visibility
 
 WebSocket Protocol:
 
@@ -27,6 +28,18 @@ Server → Client:
     "conversation_id": "conv_123"
 }
 {
+    "type": "tool_call_start",
+    "tool_name": "get_weather",
+    "tool_arguments": {"city": "London"},
+    "conversation_id": "conv_123"
+}
+{
+    "type": "tool_call_end",
+    "tool_name": "get_weather",
+    "tool_result": {"temp": 20, "condition": "sunny"},
+    "conversation_id": "conv_123"
+}
+{
     "type": "complete",
     "conversation_id": "conv_123",
     "total_tokens": "..."  (optional)
@@ -44,6 +57,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 
 from app.agents.runtime import AgentRuntime
+from app.agents.events import AgentEvent, AgentEventType
 from app.utils.websocket import ws_manager
 from app.utils.database import get_mongodb
 from app.auth.jwt_verification import verify_token
@@ -328,7 +342,7 @@ async def chat_websocket(
                 # Execute agent and stream response
                 response_tokens = []
 
-                async for token in await runtime.execute_agent(
+                async for event in await runtime.execute_agent(
                     agent_id=agent_id,
                     user_id=user_id,
                     user_message=user_message,
@@ -337,18 +351,81 @@ async def chat_websocket(
                     runtime_context=runtime_context,
                     streaming=True
                 ): # type: ignore
-                    # Send token to client
-                    await ws_manager.send_personal_message(
-                        {
-                            "type": "chunk",
-                            "content": token,
-                            "conversation_id": conversation_id
-                        },
-                        websocket
-                    )
+                    # Handle different event types
+                    if isinstance(event, AgentEvent):
+                        if event.type == AgentEventType.CHUNK:
+                            # Send content chunk to client
+                            await ws_manager.send_personal_message(
+                                {
+                                    "type": "chunk",
+                                    "content": event.content,
+                                    "conversation_id": conversation_id
+                                },
+                                websocket
+                            )
+                            # Collect content for final response
+                            if event.content:
+                                response_tokens.append(event.content)
 
-                    # Collect tokens
-                    response_tokens.append(token)
+                        elif event.type == AgentEventType.TOOL_CALL_START:
+                            # Send tool call start event
+                            await ws_manager.send_personal_message(
+                                {
+                                    "type": "tool_call_start",
+                                    "tool_name": event.tool_name,
+                                    "tool_arguments": event.tool_arguments,
+                                    "tool_call_id": event.tool_call_id,
+                                    "conversation_id": conversation_id
+                                },
+                                websocket
+                            )
+
+                        elif event.type == AgentEventType.TOOL_CALL_END:
+                            # Send tool call end event
+                            await ws_manager.send_personal_message(
+                                {
+                                    "type": "tool_call_end",
+                                    "tool_name": event.tool_name,
+                                    "tool_result": event.tool_result,
+                                    "tool_call_id": event.tool_call_id,
+                                    "conversation_id": conversation_id
+                                },
+                                websocket
+                            )
+
+                        elif event.type == AgentEventType.THINKING:
+                            # Send thinking status
+                            await ws_manager.send_personal_message(
+                                {
+                                    "type": "thinking",
+                                    "content": event.content,
+                                    "conversation_id": conversation_id
+                                },
+                                websocket
+                            )
+
+                        elif event.type == AgentEventType.ERROR:
+                            # Send error event
+                            await ws_manager.send_personal_message(
+                                {
+                                    "type": "error",
+                                    "message": event.error,
+                                    "conversation_id": conversation_id
+                                },
+                                websocket
+                            )
+                    else:
+                        # Legacy support: treat as string token
+                        token = str(event)
+                        await ws_manager.send_personal_message(
+                            {
+                                "type": "chunk",
+                                "content": token,
+                                "conversation_id": conversation_id
+                            },
+                            websocket
+                        )
+                        response_tokens.append(token)
 
                 # Full response
                 full_response = "".join(response_tokens)
