@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from app.config import settings
 from app.utils.logging import setup_logging
 from app.utils.database import connect_to_databases, close_database_connections
-from app.api.routes import users, agents, variables, chat, documents, folders, search, mcp_servers, workflows, monitoring, nodes
+from app.api.routes import users, agents, variables, chat, documents, folders, search, mcp_servers, workflows, monitoring, nodes, conversations
 from app.api.routes import settings as settings_routes
 from app.api.routes import orchestrator
 from app.api.routes import llm
@@ -150,6 +150,7 @@ app.include_router(llm.router)
 app.include_router(usage_routes.router)
 app.include_router(settings_routes.router)
 app.include_router(settings_routes.providers_router)
+app.include_router(conversations.router)
 
 
 # Health check endpoints

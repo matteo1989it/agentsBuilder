@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useMemo } from 'react'
+import { useState, useRef, useMemo, useCallback } from 'react'
 import {
   Upload,
   FileText,
@@ -19,6 +19,7 @@ import {
   Check,
   FolderOpen,
   Home,
+  CloudUpload,
 } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
@@ -51,6 +52,7 @@ import {
 } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
+import { Progress } from '@/components/ui/progress'
 import { cn } from '@/lib/utils'
 import { apiClient } from '@/lib/api'
 import type { Document, Folder as FolderType, DocumentTag } from '@/types'
@@ -80,6 +82,23 @@ const FOLDER_COLORS = [
 
 type ViewMode = 'all' | 'favorites' | 'recent' | 'folder'
 
+interface UploadItem {
+  id: string
+  file: File
+  progress: number
+  status: 'pending' | 'uploading' | 'done' | 'error'
+  error?: string
+}
+
+const ACCEPTED_TYPES = ['.pdf', '.docx', '.txt', '.xlsx', '.csv']
+const ACCEPTED_MIME_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv',
+]
+
 export default function DocumentsPage() {
   const [searchQuery, setSearchQuery] = useState('')
   const [viewMode, setViewMode] = useState<ViewMode>('all')
@@ -96,8 +115,13 @@ export default function DocumentsPage() {
   const [newTagName, setNewTagName] = useState('')
   const [newTagColor, setNewTagColor] = useState(TAG_COLORS[0])
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set())
+  const [isDragOver, setIsDragOver] = useState(false)
+  const [uploadQueue, setUploadQueue] = useState<UploadItem[]>([])
+  const [isMultiUploadOpen, setIsMultiUploadOpen] = useState(false)
+  const [multiUploadAgentId, setMultiUploadAgentId] = useState<string>('')
   const fileInputRef = useRef<HTMLInputElement>(null)
   const queryClient = useQueryClient()
+  const dragCounterRef = useRef(0)
 
   // Fetch documents
   const { data: documents = [], isLoading: docsLoading } = useQuery({
@@ -293,6 +317,122 @@ export default function DocumentsPage() {
     }
   }
 
+  // Drag and drop handlers
+  const handleDragEnter = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    dragCounterRef.current++
+    if (e.dataTransfer.types.includes('Files')) {
+      setIsDragOver(true)
+    }
+  }, [])
+
+  const handleDragLeave = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    dragCounterRef.current--
+    if (dragCounterRef.current === 0) {
+      setIsDragOver(false)
+    }
+  }, [])
+
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+  }, [])
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setIsDragOver(false)
+    dragCounterRef.current = 0
+
+    const files = Array.from(e.dataTransfer.files).filter(f => {
+      const ext = '.' + f.name.split('.').pop()?.toLowerCase()
+      return ACCEPTED_TYPES.includes(ext) || ACCEPTED_MIME_TYPES.includes(f.type)
+    })
+
+    if (files.length === 0) return
+
+    if (files.length === 1) {
+      // Single file: use existing dialog
+      setSelectedFile(files[0])
+      setIsUploadOpen(true)
+    } else {
+      // Multi-file: use multi-upload dialog
+      const items: UploadItem[] = files.map(f => ({
+        id: Math.random().toString(36).slice(2),
+        file: f,
+        progress: 0,
+        status: 'pending',
+      }))
+      setUploadQueue(items)
+      setIsMultiUploadOpen(true)
+    }
+  }, [])
+
+  // Also allow multi-file from file input
+  const handleMultiFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.files || e.target.files.length === 0) return
+    const files = Array.from(e.target.files)
+
+    if (files.length === 1) {
+      setSelectedFile(files[0])
+      setIsUploadOpen(true)
+    } else {
+      const items: UploadItem[] = files.map(f => ({
+        id: Math.random().toString(36).slice(2),
+        file: f,
+        progress: 0,
+        status: 'pending',
+      }))
+      setUploadQueue(items)
+      setIsMultiUploadOpen(true)
+    }
+    // Reset so the same files can be re-selected
+    e.target.value = ''
+  }
+
+  // Upload all files in the queue
+  const handleMultiUpload = async () => {
+    if (!multiUploadAgentId || uploadQueue.length === 0) return
+
+    for (let i = 0; i < uploadQueue.length; i++) {
+      const item = uploadQueue[i]
+      if (item.status !== 'pending') continue
+
+      // Mark as uploading
+      setUploadQueue(prev => prev.map(u =>
+        u.id === item.id ? { ...u, status: 'uploading', progress: 10 } : u
+      ))
+
+      try {
+        // Simulate progress steps
+        setUploadQueue(prev => prev.map(u =>
+          u.id === item.id ? { ...u, progress: 40 } : u
+        ))
+
+        await apiClient.uploadDocument(multiUploadAgentId, item.file)
+
+        setUploadQueue(prev => prev.map(u =>
+          u.id === item.id ? { ...u, status: 'done', progress: 100 } : u
+        ))
+      } catch (err) {
+        setUploadQueue(prev => prev.map(u =>
+          u.id === item.id ? { ...u, status: 'error', error: 'Upload failed', progress: 0 } : u
+        ))
+      }
+    }
+
+    queryClient.invalidateQueries({ queryKey: ['documents'] })
+  }
+
+  const removeFromQueue = (id: string) => {
+    setUploadQueue(prev => prev.filter(u => u.id !== id))
+  }
+
+  const allUploadsComplete = uploadQueue.length > 0 && uploadQueue.every(u => u.status === 'done' || u.status === 'error')
+
   const toggleDocSelection = (id: string) => {
     const newSet = new Set(selectedDocIds)
     if (newSet.has(id)) {
@@ -331,14 +471,33 @@ export default function DocumentsPage() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-8rem)]">
-      {/* Hidden file input */}
+    <div
+      className="flex h-[calc(100vh-8rem)] relative"
+      onDragEnter={handleDragEnter}
+      onDragLeave={handleDragLeave}
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
+    >
+      {/* Drag overlay */}
+      {isDragOver && (
+        <div className="absolute inset-0 z-50 bg-background/80 backdrop-blur-sm flex items-center justify-center">
+          <div className="border-2 border-dashed border-primary rounded-xl p-12 text-center">
+            <CloudUpload className="h-16 w-16 text-primary mx-auto mb-4" />
+            <h3 className="text-lg font-semibold mb-1">Drop files to upload</h3>
+            <p className="text-sm text-muted-foreground">
+              PDF, DOCX, TXT, XLSX, CSV files accepted
+            </p>
+          </div>
+        </div>
+      )}
+      {/* Hidden file input (supports multi-select) */}
       <input
         ref={fileInputRef}
         type="file"
         accept=".pdf,.docx,.txt,.xlsx,.csv"
+        multiple
         className="hidden"
-        onChange={handleFileSelect}
+        onChange={handleMultiFileSelect}
       />
 
       {/* Sidebar */}
@@ -567,19 +726,22 @@ export default function DocumentsPage() {
         <ScrollArea className="flex-1">
           <div className="p-4">
             {filteredDocuments.length === 0 ? (
-              <Card>
+              <Card
+                className="border-2 border-dashed cursor-pointer hover:border-primary/50 transition-colors"
+                onClick={() => !searchQuery && fileInputRef.current?.click()}
+              >
                 <CardContent className="flex flex-col items-center justify-center py-16">
-                  <FileText className="h-12 w-12 text-muted-foreground mb-4" />
+                  <CloudUpload className="h-12 w-12 text-muted-foreground mb-4" />
                   <h3 className="text-lg font-semibold mb-2">
                     {searchQuery ? 'No matching documents' : 'No documents yet'}
                   </h3>
                   <p className="text-sm text-muted-foreground mb-6 text-center max-w-md">
                     {searchQuery
                       ? 'Try a different search term'
-                      : 'Upload documents to provide knowledge to your agents'}
+                      : 'Drag & drop files here, or click to upload'}
                   </p>
                   {!searchQuery && (
-                    <Button onClick={() => fileInputRef.current?.click()}>
+                    <Button onClick={(e) => { e.stopPropagation(); fileInputRef.current?.click() }}>
                       <Upload className="h-4 w-4 mr-2" />
                       Upload Document
                     </Button>
@@ -805,6 +967,115 @@ export default function DocumentsPage() {
             <Button variant="outline" onClick={() => setIsMoveDialogOpen(false)}>
               Cancel
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Multi-file Upload Dialog */}
+      <Dialog open={isMultiUploadOpen} onOpenChange={(open) => {
+        if (!open && !uploadQueue.some(u => u.status === 'uploading')) {
+          setIsMultiUploadOpen(false)
+          setUploadQueue([])
+          setMultiUploadAgentId('')
+        }
+      }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Upload {uploadQueue.length} Files</DialogTitle>
+            <DialogDescription>
+              Select an agent and upload all files
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label>Assign to Agent</Label>
+              <Select value={multiUploadAgentId} onValueChange={setMultiUploadAgentId}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Select an agent..." />
+                </SelectTrigger>
+                <SelectContent>
+                  {agents.map(agent => (
+                    <SelectItem key={agent._id} value={agent._id}>
+                      {agent.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-2 max-h-60 overflow-auto">
+              {uploadQueue.map(item => (
+                <div key={item.id} className="flex items-center gap-3 p-2 bg-muted/50 rounded-md">
+                  <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm truncate">{item.file.name}</p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <Progress value={item.progress} className="h-1.5 flex-1" />
+                      <span className="text-xs text-muted-foreground w-16 text-right">
+                        {item.status === 'done' ? (
+                          <span className="text-green-500">Done</span>
+                        ) : item.status === 'error' ? (
+                          <span className="text-destructive">Failed</span>
+                        ) : item.status === 'uploading' ? (
+                          `${item.progress}%`
+                        ) : (
+                          formatFileSize(item.file.size)
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                  {item.status === 'pending' && (
+                    <button
+                      onClick={() => removeFromQueue(item.id)}
+                      className="p-1 hover:bg-muted rounded shrink-0"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                  {item.status === 'done' && (
+                    <Check className="h-4 w-4 text-green-500 shrink-0" />
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+          <DialogFooter>
+            {allUploadsComplete ? (
+              <Button onClick={() => {
+                setIsMultiUploadOpen(false)
+                setUploadQueue([])
+                setMultiUploadAgentId('')
+              }}>
+                Close
+              </Button>
+            ) : (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setIsMultiUploadOpen(false)
+                    setUploadQueue([])
+                    setMultiUploadAgentId('')
+                  }}
+                  disabled={uploadQueue.some(u => u.status === 'uploading')}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  onClick={handleMultiUpload}
+                  disabled={!multiUploadAgentId || uploadQueue.some(u => u.status === 'uploading')}
+                >
+                  {uploadQueue.some(u => u.status === 'uploading') ? (
+                    <>
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                      Uploading...
+                    </>
+                  ) : (
+                    <>Upload All</>
+                  )}
+                </Button>
+              </>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

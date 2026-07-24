@@ -31,13 +31,13 @@ class UsageCallback(CustomLogger):
     This callback is automatically invoked by LiteLLM for every
     completion request, logging usage to MongoDB.
 
-    Usage context can be passed via litellm.completion() kwargs:
-    - _usage_org_id: Organization ID
-    - _usage_user_id: User ID
-    - _usage_agent_id: Agent ID
-    - _usage_conversation_id: Conversation ID
-    - _usage_workflow_id: Workflow ID
-    - _usage_type: Usage type (chat, agent, workflow)
+    Usage context is passed via litellm.completion() metadata parameter:
+    - usage_org_id: Organization ID
+    - usage_user_id: User ID
+    - usage_agent_id: Agent ID
+    - usage_conversation_id: Conversation ID
+    - usage_workflow_id: Workflow ID
+    - usage_type: Usage type (chat, agent, workflow)
     """
 
     def __init__(self, usage_service: UsageService):
@@ -60,14 +60,19 @@ class UsageCallback(CustomLogger):
             return self._loop
 
     def _extract_context(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        """Extract usage context from kwargs."""
+        """Extract usage context from metadata."""
+        # LiteLLM stores metadata in litellm_params or directly in kwargs
+        metadata = kwargs.get("litellm_params", {}).get("metadata", {})
+        if not metadata:
+            metadata = kwargs.get("metadata", {})
+
         return {
-            "org_id": kwargs.get("_usage_org_id"),
-            "user_id": kwargs.get("_usage_user_id"),
-            "agent_id": kwargs.get("_usage_agent_id"),
-            "conversation_id": kwargs.get("_usage_conversation_id"),
-            "workflow_id": kwargs.get("_usage_workflow_id"),
-            "usage_type": kwargs.get("_usage_type", UsageType.CHAT),
+            "org_id": metadata.get("usage_org_id"),
+            "user_id": metadata.get("usage_user_id"),
+            "agent_id": metadata.get("usage_agent_id"),
+            "conversation_id": metadata.get("usage_conversation_id"),
+            "workflow_id": metadata.get("usage_workflow_id"),
+            "usage_type": metadata.get("usage_type", UsageType.CHAT),
         }
 
     def _extract_model_info(self, kwargs: Dict[str, Any]) -> Dict[str, str]:

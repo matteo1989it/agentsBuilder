@@ -231,14 +231,16 @@ async def chat_completion(
     if provider == "ollama":
         params["api_base"] = credentials.get("base_url", settings.OLLAMA_BASE_URL) if credentials else settings.OLLAMA_BASE_URL
 
-    # Add usage tracking context (extracted by callback)
+    # Add usage tracking context via metadata (not forwarded to provider)
     if usage_context:
-        params["_usage_org_id"] = usage_context.get("org_id")
-        params["_usage_user_id"] = usage_context.get("user_id")
-        params["_usage_agent_id"] = usage_context.get("agent_id")
-        params["_usage_conversation_id"] = usage_context.get("conversation_id")
-        params["_usage_workflow_id"] = usage_context.get("workflow_id")
-        params["_usage_type"] = usage_context.get("usage_type", "chat")
+        params["metadata"] = {
+            "usage_org_id": usage_context.get("org_id"),
+            "usage_user_id": usage_context.get("user_id"),
+            "usage_agent_id": usage_context.get("agent_id"),
+            "usage_conversation_id": usage_context.get("conversation_id"),
+            "usage_workflow_id": usage_context.get("workflow_id"),
+            "usage_type": usage_context.get("usage_type", "chat"),
+        }
 
     params.update(kwargs)
 
@@ -293,14 +295,16 @@ async def stream_chat_completion(
     if provider == "ollama":
         params["api_base"] = credentials.get("base_url", settings.OLLAMA_BASE_URL) if credentials else settings.OLLAMA_BASE_URL
 
-    # Add usage tracking context
+    # Add usage tracking context via metadata (not forwarded to provider)
     if usage_context:
-        params["_usage_org_id"] = usage_context.get("org_id")
-        params["_usage_user_id"] = usage_context.get("user_id")
-        params["_usage_agent_id"] = usage_context.get("agent_id")
-        params["_usage_conversation_id"] = usage_context.get("conversation_id")
-        params["_usage_workflow_id"] = usage_context.get("workflow_id")
-        params["_usage_type"] = usage_context.get("usage_type", "chat")
+        params["metadata"] = {
+            "usage_org_id": usage_context.get("org_id"),
+            "usage_user_id": usage_context.get("user_id"),
+            "usage_agent_id": usage_context.get("agent_id"),
+            "usage_conversation_id": usage_context.get("conversation_id"),
+            "usage_workflow_id": usage_context.get("workflow_id"),
+            "usage_type": usage_context.get("usage_type", "chat"),
+        }
 
     params.update(kwargs)
 

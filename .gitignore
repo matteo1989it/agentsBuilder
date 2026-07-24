@@ -17,6 +17,7 @@ build/
 .env
 .env.local
 .env.*.local
+ShortProposal.*
 
 # IDEs
 .vscode/
@@ -59,3 +60,4 @@ tmpclaude*
 
 # Backups
 *.bak
+

@@ -51,13 +51,15 @@ Server → Client:
 """
 import logging
 import json
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, status, Query
+from pydantic import BaseModel
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 
 from app.agents.runtime import AgentRuntime
 from app.agents.events import AgentEvent, AgentEventType
+from app.agents.litellm_providers import chat_completion, get_model_string
 from app.utils.websocket import ws_manager
 from app.utils.database import get_mongodb
 from app.auth.jwt_verification import verify_token
@@ -67,6 +69,77 @@ from app.middleware.rate_limit import websocket_rate_limiter
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["chat"])
+
+
+class SuggestionsRequest(BaseModel):
+    agent_id: str
+    last_user_message: str
+    last_assistant_message: str
+
+
+class SuggestionsResponse(BaseModel):
+    suggestions: List[str]
+
+
+@router.post("/api/chat/suggestions", response_model=SuggestionsResponse)
+async def generate_suggestions(
+    request: SuggestionsRequest,
+    db: AsyncIOMotorDatabase = Depends(get_mongodb),
+):
+    """
+    Generate suggested follow-up questions based on the last exchange.
+    Uses a lightweight LLM call to produce 2-3 short follow-up prompts.
+    """
+    try:
+        # Get agent config for model info
+        agent = await db.agents.find_one({"_id": ObjectId(request.agent_id)})
+        model_config = agent.get("model_config", {}) if agent else {}
+        provider = model_config.get("provider", "openai")
+        model = model_config.get("model", "gpt-4o-mini")
+
+        response = await chat_completion(
+            provider=provider,
+            model=model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Generate exactly 3 short follow-up questions (max 12 words each) "
+                        "that a user might ask next based on the conversation below. "
+                        "Return ONLY a JSON array of strings, no other text. "
+                        "Questions should be in the same language as the conversation."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"User said: {request.last_user_message}\n\nAssistant replied: {request.last_assistant_message}",
+                },
+            ],
+            temperature=1.0,
+            max_tokens=200,
+        )
+
+        content = response.choices[0].message.content.strip()
+        # Parse JSON array from response
+        if content.startswith("["):
+            suggestions = json.loads(content)
+        else:
+            # Try to extract JSON array from response
+            start = content.find("[")
+            end = content.rfind("]") + 1
+            if start >= 0 and end > start:
+                suggestions = json.loads(content[start:end])
+            else:
+                suggestions = []
+
+        # Ensure we have strings and limit to 3
+        suggestions = [str(s).strip() for s in suggestions if isinstance(s, str)][:3]
+
+        return SuggestionsResponse(suggestions=suggestions)
+
+    except Exception as e:
+        logger.warning(f"Failed to generate suggestions: {e}")
+        return SuggestionsResponse(suggestions=[])
 
 
 async def verify_websocket_token(token: str) -> Dict[str, Any]:

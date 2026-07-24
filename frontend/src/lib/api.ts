@@ -152,16 +152,58 @@ class ApiClient {
   }
 
   // Conversation endpoints
-  async getConversations(): Promise<Conversation[]> {
-    return this.request<Conversation[]>('/api/conversations')
+  async getConversations(params?: {
+    agent_id?: string
+    status?: 'active' | 'archived'
+    search?: string
+    limit?: number
+    skip?: number
+  }): Promise<types.ConversationSummary[]> {
+    const searchParams = new URLSearchParams()
+    if (params?.agent_id) searchParams.set('agent_id', params.agent_id)
+    if (params?.status) searchParams.set('status', params.status)
+    if (params?.search) searchParams.set('search', params.search)
+    if (params?.limit) searchParams.set('limit', params.limit.toString())
+    if (params?.skip) searchParams.set('skip', params.skip.toString())
+    const query = searchParams.toString()
+    return this.request<types.ConversationSummary[]>(`/api/conversations${query ? `?${query}` : ''}`)
   }
 
   async getConversation(id: string): Promise<Conversation> {
     return this.request<Conversation>(`/api/conversations/${id}`)
   }
 
+  async updateConversation(id: string, data: { title?: string; status?: 'active' | 'archived' }): Promise<Conversation> {
+    return this.request<Conversation>(`/api/conversations/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    })
+  }
+
   async deleteConversation(id: string): Promise<void> {
     return this.request<void>(`/api/conversations/${id}`, {
+      method: 'DELETE',
+    })
+  }
+
+  async addMessageFeedback(
+    conversationId: string,
+    messageId: string,
+    feedbackType: 'positive' | 'negative',
+    comment?: string
+  ): Promise<void> {
+    return this.request<void>(`/api/conversations/${conversationId}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify({
+        message_id: messageId,
+        feedback_type: feedbackType,
+        comment,
+      }),
+    })
+  }
+
+  async removeMessageFeedback(conversationId: string, messageId: string): Promise<void> {
+    return this.request<void>(`/api/conversations/${conversationId}/feedback/${messageId}`, {
       method: 'DELETE',
     })
   }

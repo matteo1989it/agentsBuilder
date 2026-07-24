@@ -1,9 +1,10 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useCallback } from 'react'
 import Link from 'next/link'
-import { Plus, Search, MoreVertical, Pencil, Trash2, Bot, Loader2, CheckSquare, Square, Grid3X3, List, LayoutGrid, ArrowUp, ArrowDown, FileText, MessageSquare, TrendingUp, Copy, Download, Zap } from 'lucide-react'
+import { Plus, Search, MoreVertical, Pencil, Trash2, Bot, Loader2, CheckSquare, Square, Grid3X3, List, LayoutGrid, ArrowUp, ArrowDown, FileText, MessageSquare, TrendingUp, Copy, Download, Zap, CalendarDays, Save, BookmarkPlus, X, Filter } from 'lucide-react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { format } from 'date-fns'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -25,12 +26,39 @@ type ViewMode = 'grid' | 'list' | 'compact' | 'table'
 type SortField = 'name' | 'created' | 'modified' | 'usage' | 'status'
 type SortDirection = 'asc' | 'desc'
 
+interface DateRange {
+  from: string // ISO date string YYYY-MM-DD
+  to: string
+}
+
 interface FilterState {
   types: string[]
   status: string[]
   models: string[]
   tags: string[]
-  dateRange?: { from: Date, to: Date }
+  dateRange?: DateRange
+}
+
+interface FilterPreset {
+  id: string
+  name: string
+  filters: FilterState
+  sortField: SortField
+  sortDirection: SortDirection
+}
+
+const STORAGE_KEYS = {
+  SORT_FIELD: 'agents-sort-field',
+  SORT_DIRECTION: 'agents-sort-direction',
+  VIEW_MODE: 'agents-view-mode',
+  FILTER_PRESETS: 'agents-filter-presets',
+}
+
+const DEFAULT_FILTERS: FilterState = {
+  types: [],
+  status: [],
+  models: [],
+  tags: [],
 }
 
 export default function AgentsPage() {
@@ -38,14 +66,97 @@ export default function AgentsPage() {
   const [viewMode, setViewMode] = useState<ViewMode>('grid')
   const [sortField, setSortField] = useState<SortField>('name')
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc')
-  const [filters, setFilters] = useState<FilterState>({
-    types: [],
-    status: [],
-    models: [],
-    tags: []
-  })
+  const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS)
   const [selectedAgents, setSelectedAgents] = useState<Set<string>>(new Set())
+  const [filterPresets, setFilterPresets] = useState<FilterPreset[]>([])
+  const [showDateRange, setShowDateRange] = useState(false)
+  const [presetName, setPresetName] = useState('')
+  const [showSavePreset, setShowSavePreset] = useState(false)
   const queryClient = useQueryClient()
+
+  // Load preferences from localStorage on mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+
+    const savedSortField = localStorage.getItem(STORAGE_KEYS.SORT_FIELD) as SortField
+    const savedSortDirection = localStorage.getItem(STORAGE_KEYS.SORT_DIRECTION) as SortDirection
+    const savedViewMode = localStorage.getItem(STORAGE_KEYS.VIEW_MODE) as ViewMode
+    const savedPresets = localStorage.getItem(STORAGE_KEYS.FILTER_PRESETS)
+
+    if (savedSortField) setSortField(savedSortField)
+    if (savedSortDirection) setSortDirection(savedSortDirection)
+    if (savedViewMode) setViewMode(savedViewMode)
+    if (savedPresets) {
+      try {
+        setFilterPresets(JSON.parse(savedPresets))
+      } catch (e) {
+        console.error('Failed to parse filter presets', e)
+      }
+    }
+  }, [])
+
+  // Save sort preferences to localStorage
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    localStorage.setItem(STORAGE_KEYS.SORT_FIELD, sortField)
+    localStorage.setItem(STORAGE_KEYS.SORT_DIRECTION, sortDirection)
+  }, [sortField, sortDirection])
+
+  // Save view mode to localStorage
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    localStorage.setItem(STORAGE_KEYS.VIEW_MODE, viewMode)
+  }, [viewMode])
+
+  // Save filter presets to localStorage
+  const savePresetsToStorage = useCallback((presets: FilterPreset[]) => {
+    if (typeof window === 'undefined') return
+    localStorage.setItem(STORAGE_KEYS.FILTER_PRESETS, JSON.stringify(presets))
+  }, [])
+
+  const handleSavePreset = () => {
+    if (!presetName.trim()) return
+
+    const newPreset: FilterPreset = {
+      id: Date.now().toString(),
+      name: presetName.trim(),
+      filters: { ...filters },
+      sortField,
+      sortDirection,
+    }
+
+    const updatedPresets = [...filterPresets, newPreset]
+    setFilterPresets(updatedPresets)
+    savePresetsToStorage(updatedPresets)
+    setPresetName('')
+    setShowSavePreset(false)
+  }
+
+  const handleLoadPreset = (preset: FilterPreset) => {
+    setFilters(preset.filters)
+    setSortField(preset.sortField)
+    setSortDirection(preset.sortDirection)
+    if (preset.filters.dateRange) {
+      setShowDateRange(true)
+    }
+  }
+
+  const handleDeletePreset = (presetId: string) => {
+    const updatedPresets = filterPresets.filter(p => p.id !== presetId)
+    setFilterPresets(updatedPresets)
+    savePresetsToStorage(updatedPresets)
+  }
+
+  const clearFilters = () => {
+    setFilters(DEFAULT_FILTERS)
+    setShowDateRange(false)
+  }
+
+  const hasActiveFilters = filters.types.length > 0 ||
+    filters.status.length > 0 ||
+    filters.models.length > 0 ||
+    filters.tags.length > 0 ||
+    filters.dateRange !== undefined
 
   const { data: agents = [], isLoading, error } = useQuery({
     queryKey: ['agents'],
@@ -104,7 +215,10 @@ export default function AgentsPage() {
     if (filters.dateRange) {
       result = result.filter(agent => {
         const created = new Date(agent.created_at)
-        return created >= filters.dateRange.from! && created <= filters.dateRange.to!
+        const fromDate = new Date(filters.dateRange!.from)
+        const toDate = new Date(filters.dateRange!.to)
+        toDate.setHours(23, 59, 59, 999) // Include the entire end day
+        return created >= fromDate && created <= toDate
       })
     }
 
@@ -216,19 +330,19 @@ export default function AgentsPage() {
 
           {/* Type Filter */}
           <Select value={filters.types[0] || 'all'} onValueChange={(value) => setFilters(f => ({ ...f, types: value === 'all' ? [] : [value] }))}>
-            <SelectTrigger className="w-[150px]">
+            <SelectTrigger className="w-[130px]">
               <SelectValue placeholder="Type" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Types</SelectItem>
-              <SelectItem value="simple">Single</SelectItem>
+              <SelectItem value="simple">Simple</SelectItem>
               <SelectItem value="workflow">Workflow</SelectItem>
             </SelectContent>
           </Select>
 
           {/* Status Filter */}
           <Select value={filters.status[0] || 'all'} onValueChange={(value) => setFilters(f => ({ ...f, status: value === 'all' ? [] : [value] }))}>
-            <SelectTrigger className="w-[150px]">
+            <SelectTrigger className="w-[130px]">
               <SelectValue placeholder="Status" />
             </SelectTrigger>
             <SelectContent>
@@ -238,10 +352,108 @@ export default function AgentsPage() {
             </SelectContent>
           </Select>
 
+          {/* Date Range Toggle */}
+          <Button
+            variant={showDateRange ? 'secondary' : 'outline'}
+            size="sm"
+            onClick={() => setShowDateRange(!showDateRange)}
+            className="gap-2"
+          >
+            <CalendarDays className="h-4 w-4" />
+            Date Range
+          </Button>
+
+          {/* Filter Presets */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" className="gap-2">
+                <Filter className="h-4 w-4" />
+                Presets
+                {filterPresets.length > 0 && (
+                  <Badge variant="secondary" className="ml-1 px-1.5 py-0 text-xs">
+                    {filterPresets.length}
+                  </Badge>
+                )}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-[200px]">
+              {filterPresets.length > 0 ? (
+                <>
+                  {filterPresets.map((preset) => (
+                    <div key={preset.id} className="flex items-center justify-between px-2 py-1.5 hover:bg-muted rounded-sm">
+                      <button
+                        className="flex-1 text-left text-sm"
+                        onClick={() => handleLoadPreset(preset)}
+                      >
+                        {preset.name}
+                      </button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 w-6 p-0 hover:text-destructive"
+                        onClick={() => handleDeletePreset(preset.id)}
+                      >
+                        <X className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  ))}
+                  <DropdownMenuSeparator />
+                </>
+              ) : (
+                <div className="px-2 py-2 text-sm text-muted-foreground">
+                  No saved presets
+                </div>
+              )}
+              <div className="p-2">
+                {showSavePreset ? (
+                  <div className="flex gap-2">
+                    <Input
+                      placeholder="Preset name..."
+                      value={presetName}
+                      onChange={(e) => setPresetName(e.target.value)}
+                      className="h-8 text-sm"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleSavePreset()
+                        if (e.key === 'Escape') setShowSavePreset(false)
+                      }}
+                      autoFocus
+                    />
+                    <Button size="sm" className="h-8" onClick={handleSavePreset}>
+                      <Save className="h-3 w-3" />
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full gap-2"
+                    onClick={() => setShowSavePreset(true)}
+                  >
+                    <BookmarkPlus className="h-4 w-4" />
+                    Save Current
+                  </Button>
+                )}
+              </div>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {/* Clear Filters */}
+          {hasActiveFilters && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={clearFilters}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-4 w-4 mr-1" />
+              Clear
+            </Button>
+          )}
+
           {/* Sort */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 border-l pl-4">
             <Select value={sortField} onValueChange={(v) => setSortField(v as SortField)}>
-              <SelectTrigger className="w-[150px]">
+              <SelectTrigger className="w-[130px]">
                 <SelectValue placeholder="Sort by" />
               </SelectTrigger>
               <SelectContent>
@@ -292,6 +504,49 @@ export default function AgentsPage() {
             </Button>
           </div>
         </div>
+
+        {/* Date Range Picker */}
+        {showDateRange && (
+          <div className="mt-4 pt-4 border-t flex flex-wrap items-center gap-4">
+            <span className="text-sm text-muted-foreground">Filter by creation date:</span>
+            <div className="flex items-center gap-2">
+              <Input
+                type="date"
+                value={filters.dateRange?.from || ''}
+                onChange={(e) => setFilters(f => ({
+                  ...f,
+                  dateRange: e.target.value ? {
+                    from: e.target.value,
+                    to: f.dateRange?.to || e.target.value
+                  } : undefined
+                }))}
+                className="w-[160px]"
+              />
+              <span className="text-muted-foreground">to</span>
+              <Input
+                type="date"
+                value={filters.dateRange?.to || ''}
+                onChange={(e) => setFilters(f => ({
+                  ...f,
+                  dateRange: e.target.value ? {
+                    from: f.dateRange?.from || e.target.value,
+                    to: e.target.value
+                  } : undefined
+                }))}
+                className="w-[160px]"
+              />
+            </div>
+            {filters.dateRange && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setFilters(f => ({ ...f, dateRange: undefined }))}
+              >
+                <X className="h-4 w-4" />
+              </Button>
+            )}
+          </div>
+        )}
       </Card>
 
       {/* Bulk Actions */}

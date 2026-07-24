@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ArrowLeft, Save, Loader2 } from 'lucide-react'
+import { ArrowLeft, Save, Loader2, Sparkles } from 'lucide-react'
 import Link from 'next/link'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
@@ -18,6 +18,7 @@ import { EnhancedSystemPrompt } from '@/components/editor/EnhancedSystemPrompt'
 import { MCPToolSelector } from '@/components/agent/mcp-tool-selector'
 import { LiteLLMModelSelector } from '@/components/agent/litellm-model-selector'
 import { WorkflowPatternSelector } from '@/components/agent/workflow-pattern-selector'
+import { AgentTemplateSelector, AgentTemplate, AGENT_TEMPLATES } from '@/components/agent/agent-templates'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { apiClient } from '@/lib/api'
@@ -32,20 +33,39 @@ export default function NewAgentPage() {
   // Wizard steps: mapping of step keys to UI sections - workflow step added when type is 'workflow'
   const [step, setStep] = useState<number>(0)
 
+  // Template state
+  const [selectedTemplate, setSelectedTemplate] = useState<AgentTemplate | null>(null)
+
   // Form state
   const [name, setName] = useState('')
   const [type, setType] = useState<'simple' | 'workflow'>('simple')
   const [workflowConfig, setWorkflowConfig] = useState<WorkflowConfig | undefined>(undefined)
 
-  // Dynamic step keys based on type
+  // Dynamic step keys based on type - template is always the first step
   const STEP_KEYS = type === 'workflow'
-    ? ['basic','workflow','model','tools','memory','variables'] as const
-    : ['basic','prompt','model','tools','memory','variables'] as const
+    ? ['template','basic','workflow','model','tools','memory','variables'] as const
+    : ['template','basic','prompt','model','tools','memory','variables'] as const
+
+  // Handle template selection
+  const handleTemplateSelect = (template: AgentTemplate) => {
+    setSelectedTemplate(template)
+
+    // If not blank template, populate fields
+    if (template.id !== 'blank') {
+      setName(template.name)
+      setSystemPrompt(template.systemPrompt)
+      setModel(template.suggestedModel)
+    }
+
+    // Auto-advance to next step
+    setStep(1)
+  }
+
   const [systemPrompt, setSystemPrompt] = useState(
     `You are a helpful AI assistant.
-    
+
     Your role is to assist users with their questions and tasks.
-    
+
     Guidelines:
     1. Be helpful and informative
     2. Ask clarifying questions when needed
@@ -200,6 +220,10 @@ export default function NewAgentPage() {
     if (idx >= 0) setStep(idx)
   }} className="space-y-4">
         <TabsList>
+          <TabsTrigger value="template">
+            <Sparkles className="h-4 w-4 mr-1" />
+            Template
+          </TabsTrigger>
           <TabsTrigger value="basic">Basic Info</TabsTrigger>
           {type === 'workflow' ? (
             <TabsTrigger value="workflow">Workflow Config</TabsTrigger>
@@ -211,6 +235,31 @@ export default function NewAgentPage() {
           <TabsTrigger value="memory">Memory & Tool Controls</TabsTrigger>
           <TabsTrigger value="variables">Variables</TabsTrigger>
         </TabsList>
+
+        {/* Template Selection Tab */}
+        <TabsContent value="template">
+          <Card>
+            <CardHeader>
+              <CardTitle>Choose a Template</CardTitle>
+              <CardDescription>
+                Start with a pre-configured template or create from scratch. Templates provide optimized system prompts and settings for common use cases.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <AgentTemplateSelector
+                onSelect={handleTemplateSelect}
+                selectedId={selectedTemplate?.id}
+              />
+            </CardContent>
+            <CardFooter className="flex justify-between items-center p-4 mt-2">
+              <span className="text-sm text-muted-foreground">Step {step + 1} of {STEP_KEYS.length}</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" disabled>Back</Button>
+                <Button variant="outline" size="sm" onClick={() => setStep(1)}>Skip Template</Button>
+              </div>
+            </CardFooter>
+          </Card>
+        </TabsContent>
 
         {/* Basic Info Tab */}
         <TabsContent value="basic">

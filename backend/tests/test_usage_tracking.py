@@ -224,23 +224,26 @@ class TestUsageCallback:
         db.usage_records.insert_one = AsyncMock()
         return db
 
-    def test_extract_usage_context(self):
-        """Test extracting usage context from kwargs."""
+    def test_extract_context(self):
+        """Test extracting usage context from metadata."""
         from app.usage.callbacks import UsageCallback
 
         callback = UsageCallback(MagicMock())
 
+        # Usage context is now passed via metadata
         kwargs = {
-            "_usage_org_id": "org_123",
-            "_usage_user_id": "user_456",
-            "_usage_agent_id": "agent_789",
-            "_usage_conversation_id": "conv_101",
-            "_usage_type": "agent",
+            "metadata": {
+                "usage_org_id": "org_123",
+                "usage_user_id": "user_456",
+                "usage_agent_id": "agent_789",
+                "usage_conversation_id": "conv_101",
+                "usage_type": "agent",
+            },
             "model": "gpt-4",
             "messages": []
         }
 
-        context = callback._extract_usage_context(kwargs)
+        context = callback._extract_context(kwargs)
 
         assert context["org_id"] == "org_123"
         assert context["user_id"] == "user_456"
@@ -248,18 +251,42 @@ class TestUsageCallback:
         assert context["conversation_id"] == "conv_101"
         assert context["usage_type"] == "agent"
 
-    def test_extract_usage_context_missing_fields(self):
+    def test_extract_context_from_litellm_params(self):
+        """Test extracting usage context from litellm_params.metadata."""
+        from app.usage.callbacks import UsageCallback
+
+        callback = UsageCallback(MagicMock())
+
+        # LiteLLM may store metadata in litellm_params
+        kwargs = {
+            "litellm_params": {
+                "metadata": {
+                    "usage_org_id": "org_123",
+                    "usage_user_id": "user_456",
+                }
+            },
+            "model": "gpt-4"
+        }
+
+        context = callback._extract_context(kwargs)
+
+        assert context["org_id"] == "org_123"
+        assert context["user_id"] == "user_456"
+
+    def test_extract_context_missing_fields(self):
         """Test extracting usage context with missing fields."""
         from app.usage.callbacks import UsageCallback
 
         callback = UsageCallback(MagicMock())
 
         kwargs = {
-            "_usage_org_id": "org_123",
+            "metadata": {
+                "usage_org_id": "org_123",
+            },
             "model": "gpt-4"
         }
 
-        context = callback._extract_usage_context(kwargs)
+        context = callback._extract_context(kwargs)
 
         assert context["org_id"] == "org_123"
         assert context["user_id"] is None

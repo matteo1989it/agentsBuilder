@@ -510,12 +510,13 @@ class TestUsageContext:
                 usage_context=usage_context
             )
 
-            # Check that usage context was passed
+            # Check that usage context was passed via metadata
             call_kwargs = mock_acompletion.call_args.kwargs
-            assert call_kwargs.get("_usage_org_id") == "org_123"
-            assert call_kwargs.get("_usage_user_id") == "user_456"
-            assert call_kwargs.get("_usage_agent_id") == "agent_789"
-            assert call_kwargs.get("_usage_type") == "agent"
+            metadata = call_kwargs.get("metadata", {})
+            assert metadata.get("usage_org_id") == "org_123"
+            assert metadata.get("usage_user_id") == "user_456"
+            assert metadata.get("usage_agent_id") == "agent_789"
+            assert metadata.get("usage_type") == "agent"
 
 
 # ============================================================================

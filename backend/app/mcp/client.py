@@ -13,7 +13,7 @@ This client can work with ANY MCP-compliant server.
 import logging
 import asyncio
 from typing import Dict, Any, List, Optional
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, AsyncExitStack
 
 from mcp.client.session import ClientSession
 from mcp.client.stdio import stdio_client, StdioServerParameters
@@ -45,7 +45,7 @@ class MCPClientSession:
         self._session: Optional[ClientSession] = None
         self._read_stream = None
         self._write_stream = None
-        self._context_manager = None
+        self._exit_stack: Optional[AsyncExitStack] = None
         self._tools_cache: Optional[List[MCPTool]] = None
         self._connected = False
 
@@ -70,6 +70,16 @@ class MCPClientSession:
 
         except Exception as e:
             logger.error(f"Failed to connect to MCP server {self.config.name}: {e}")
+            # Clean up exit stack if connection failed
+            if self._exit_stack:
+                try:
+                    await self._exit_stack.aclose()
+                except Exception as cleanup_error:
+                    logger.debug(f"Error during cleanup after connection failure: {cleanup_error}")
+                self._exit_stack = None
+            self._session = None
+            self._read_stream = None
+            self._write_stream = None
             raise
 
     async def _connect_stdio(self) -> None:
@@ -81,41 +91,66 @@ class MCPClientSession:
             cwd=self.config.cwd
         )
 
-        # Create the context manager
-        self._context_manager = stdio_client(server_params)
+        # Use AsyncExitStack to properly manage context managers
+        self._exit_stack = AsyncExitStack()
+        await self._exit_stack.__aenter__()
 
-        # Enter the context manager to get streams
-        self._read_stream, self._write_stream = await self._context_manager.__aenter__()
+        # Enter the stdio client context manager
+        self._read_stream, self._write_stream = await self._exit_stack.enter_async_context(
+            stdio_client(server_params)
+        )
 
         # Create and initialize session
         self._session = ClientSession(self._read_stream, self._write_stream)
-        await self._session.__aenter__()
+        await self._exit_stack.enter_async_context(self._session)
         await self._session.initialize()
 
     async def _connect_http(self) -> None:
         """Connect using HTTP transport (Streamable HTTP or SSE)."""
+        import httpx
+
         url = self.config.url
+
+        # Use AsyncExitStack to properly manage context managers
+        self._exit_stack = AsyncExitStack()
+        await self._exit_stack.__aenter__()
 
         # Try streamable HTTP first (newer protocol)
         try:
-            self._context_manager = streamable_http_client(
-                url=url,
-                terminate_on_close=True
+            # Pass custom headers via httpx.AsyncClient
+            http_client = httpx.AsyncClient(
+                headers=self.config.headers or {},
+                timeout=httpx.Timeout(self.config.timeout or 30)
             )
-            self._read_stream, self._write_stream, _ = await self._context_manager.__aenter__()
+            # Register httpx client for cleanup
+            await self._exit_stack.enter_async_context(http_client)
+
+            self._read_stream, self._write_stream, _ = await self._exit_stack.enter_async_context(
+                streamable_http_client(
+                    url=url,
+                    http_client=http_client,
+                    terminate_on_close=True
+                )
+            )
         except Exception as e:
             logger.debug(f"Streamable HTTP failed, trying SSE: {e}")
+            # Close the current exit stack and create a new one for SSE
+            await self._exit_stack.aclose()
+            self._exit_stack = AsyncExitStack()
+            await self._exit_stack.__aenter__()
+
             # Fall back to SSE
-            self._context_manager = sse_client(
-                url=url,
-                headers=self.config.headers,
-                timeout=self.config.timeout
+            self._read_stream, self._write_stream = await self._exit_stack.enter_async_context(
+                sse_client(
+                    url=url,
+                    headers=self.config.headers,
+                    timeout=self.config.timeout
+                )
             )
-            self._read_stream, self._write_stream = await self._context_manager.__aenter__()
 
         # Create and initialize session
         self._session = ClientSession(self._read_stream, self._write_stream)
-        await self._session.__aenter__()
+        await self._exit_stack.enter_async_context(self._session)
         await self._session.initialize()
 
     async def disconnect(self) -> None:
@@ -124,14 +159,12 @@ class MCPClientSession:
             return
 
         try:
-            if self._session:
-                await self._session.__aexit__(None, None, None)
-                self._session = None
+            # AsyncExitStack handles closing all context managers in reverse order
+            if self._exit_stack:
+                await self._exit_stack.aclose()
+                self._exit_stack = None
 
-            if self._context_manager:
-                await self._context_manager.__aexit__(None, None, None)
-                self._context_manager = None
-
+            self._session = None
             self._read_stream = None
             self._write_stream = None
             self._connected = False
@@ -141,6 +174,13 @@ class MCPClientSession:
 
         except Exception as e:
             logger.error(f"Error disconnecting from MCP server {self.config.name}: {e}")
+            # Reset state even on error to allow reconnection
+            self._exit_stack = None
+            self._session = None
+            self._read_stream = None
+            self._write_stream = None
+            self._connected = False
+            self._tools_cache = None
             raise
 
     async def health_check(self) -> bool:

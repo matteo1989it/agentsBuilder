@@ -10,7 +10,7 @@ Uses Jinja2 for template rendering with support for:
 """
 import logging
 from typing import Dict, Any
-from jinja2 import Environment, BaseLoader, TemplateError, select_autoescape
+from jinja2 import Environment, BaseLoader, TemplateError, select_autoescape, Undefined, StrictUndefined
 
 from app.variables.types import VariableContext
 
@@ -80,7 +80,7 @@ class VariableInterpolator:
             if strict:
                 self.env.undefined = StrictUndefined
             else:
-                self.env.undefined = SilentUndefined
+                self.env.undefined = Undefined
 
             # Render template
             jinja_template = self.env.from_string(template)
@@ -165,28 +165,3 @@ class VariableInterpolator:
             "variables_available": list(variables_available.keys()),
             "variable_count": len(variables_available)
         }
-
-
-# Custom undefined classes for Jinja2
-class SilentUndefined:
-    """Undefined that returns empty string."""
-    def __str__(self):
-        return ''
-
-    def __repr__(self):
-        return ''
-
-    def __bool__(self):
-        return False
-
-
-class StrictUndefined:
-    """Undefined that raises an error."""
-    def __init__(self, name):
-        self.name = name
-
-    def __str__(self):
-        raise ValueError(f"Undefined variable: {self.name}")
-
-    def __repr__(self):
-        raise ValueError(f"Undefined variable: {self.name}")

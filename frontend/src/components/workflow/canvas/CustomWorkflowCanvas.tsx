@@ -7,13 +7,14 @@
  */
 
 import React, { useRef, useEffect, useState, useCallback } from 'react'
+import * as dagre from 'dagre'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { 
-  ZoomIn, 
-  ZoomOut, 
-  Maximize, 
-  Download, 
+import {
+  ZoomIn,
+  ZoomOut,
+  Maximize,
+  Download,
   Upload,
   Trash2,
   Play,
@@ -23,8 +24,18 @@ import {
   Copy,
   Pin,
   Edit2,
-  Power
+  Power,
+  Grid3X3,
+  GitBranch,
+  Maximize2,
+  Circle,
+  Square,
+  Minus
 } from 'lucide-react'
+
+// Background pattern types
+export type CanvasBackgroundPattern = 'grid' | 'dots' | 'none'
+import { CanvasMinimap } from './CanvasMinimap'
 
 // Types for the custom canvas system
 export interface CanvasNode {
@@ -64,14 +75,24 @@ export interface CanvasViewport {
   zoom: number
 }
 
+export interface SelectionBox {
+  startX: number
+  startY: number
+  endX: number
+  endY: number
+}
+
 export interface CanvasState {
   nodes: CanvasNode[]
   edges: CanvasEdge[]
   viewport: CanvasViewport
   selectedNode: string | null
+  selectedNodes: Set<string>
   selectedEdge: string | null
   isDragging: boolean
   isConnecting: boolean
+  isSelecting: boolean
+  selectionBox: SelectionBox | null
   connectionStart: { nodeId: string; portId: string } | null
   mousePos: { x: number; y: number }
 }
@@ -107,12 +128,43 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
     edges: [],
     viewport: { x: 0, y: 0, zoom: 1 },
     selectedNode: null,
+    selectedNodes: new Set<string>(),
     selectedEdge: null,
     isDragging: false,
     isConnecting: false,
+    isSelecting: false,
+    selectionBox: null,
     connectionStart: null,
     mousePos: { x: 0, y: 0 }
   })
+
+  // Grid snap state
+  const [gridSnapEnabled, setGridSnapEnabled] = useState(false)
+  const GRID_SIZE = 20
+
+  // Space+drag pan mode state
+  const [isSpaceHeld, setIsSpaceHeld] = useState(false)
+  const [isPanning, setIsPanning] = useState(false)
+
+  // Background pattern state
+  const [backgroundPattern, setBackgroundPattern] = useState<CanvasBackgroundPattern>('grid')
+
+  // Cycle through background patterns
+  const cycleBackgroundPattern = useCallback(() => {
+    setBackgroundPattern(current => {
+      switch (current) {
+        case 'grid': return 'dots'
+        case 'dots': return 'none'
+        case 'none': return 'grid'
+        default: return 'grid'
+      }
+    })
+  }, [])
+
+  // Grid snap utility function
+  const snapToGrid = useCallback((value: number): number => {
+    return Math.round(value / GRID_SIZE) * GRID_SIZE
+  }, [GRID_SIZE])
 
   // Node rendering configuration
   const nodeConfig = {
@@ -295,6 +347,17 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
     const x = e.clientX - rect.left
     const y = e.clientY - rect.top
 
+    // Space+click: force pan mode regardless of what's under cursor
+    if (isSpaceHeld) {
+      setIsPanning(true)
+      setCanvasState(prev => ({
+        ...prev,
+        isDragging: true,
+        mousePos: { x: e.clientX, y: e.clientY }
+      }))
+      return
+    }
+
     // Check for port clicks (for creating connections)
     const port = getPortAtPoint(e.clientX, e.clientY)
     if (port && port.port.type === 'output') {
@@ -312,7 +375,8 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
       setCanvasState(prev => ({
         ...prev,
         selectedEdge: edgeId,
-        selectedNode: null
+        selectedNode: null,
+        selectedNodes: new Set<string>()
       }))
       onNodeSelect(null)
       return
@@ -330,33 +394,87 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
     }
 
     if (clickedNode) {
-      // Select node
-      setCanvasState(prev => ({
-        ...prev,
-        selectedNode: clickedNode.id,
-        selectedEdge: null,
-        isDragging: true,
-        mousePos: { x: e.clientX, y: e.clientY }
-      }))
-      onNodeSelect(clickedNode.id)
+      const isToggleClick = e.shiftKey || (e.ctrlKey || e.metaKey)
+      const isAlreadySelected = canvasState.selectedNodes.has(clickedNode.id)
+
+      if (isToggleClick) {
+        // Shift+click or Ctrl+click: Toggle node in/out of multi-selection
+        setCanvasState(prev => {
+          const newSelectedNodes = new Set(prev.selectedNodes)
+          if (isAlreadySelected) {
+            newSelectedNodes.delete(clickedNode!.id)
+          } else {
+            newSelectedNodes.add(clickedNode!.id)
+          }
+          return {
+            ...prev,
+            selectedNode: newSelectedNodes.size === 1 ? Array.from(newSelectedNodes)[0] : null,
+            selectedNodes: newSelectedNodes,
+            selectedEdge: null,
+            isDragging: true,
+            mousePos: { x: e.clientX, y: e.clientY }
+          }
+        })
+        if (canvasState.selectedNodes.size <= 1) {
+          onNodeSelect(clickedNode.id)
+        }
+      } else if (isAlreadySelected && canvasState.selectedNodes.size > 1) {
+        // Click on already selected node in multi-selection: start dragging all
+        setCanvasState(prev => ({
+          ...prev,
+          isDragging: true,
+          mousePos: { x: e.clientX, y: e.clientY }
+        }))
+      } else {
+        // Regular click: select single node
+        setCanvasState(prev => ({
+          ...prev,
+          selectedNode: clickedNode!.id,
+          selectedNodes: new Set([clickedNode!.id]),
+          selectedEdge: null,
+          isDragging: true,
+          mousePos: { x: e.clientX, y: e.clientY }
+        }))
+        onNodeSelect(clickedNode.id)
+      }
     } else {
-      // Start viewport drag
-      setCanvasState(prev => ({
-        ...prev,
-        selectedNode: null,
-        selectedEdge: null,
-        isDragging: true,
-        mousePos: { x: e.clientX, y: e.clientY }
-      }))
-      onNodeSelect(null)
+      // Click on empty area: start selection box or viewport drag
+      if (e.shiftKey || (e.ctrlKey || e.metaKey)) {
+        // Shift+click or Ctrl+click on empty: start selection box
+        const canvasPos = screenToCanvas(e.clientX, e.clientY)
+        setCanvasState(prev => ({
+          ...prev,
+          selectedNode: null,
+          selectedEdge: null,
+          isSelecting: true,
+          selectionBox: {
+            startX: canvasPos.x,
+            startY: canvasPos.y,
+            endX: canvasPos.x,
+            endY: canvasPos.y
+          },
+          mousePos: { x: e.clientX, y: e.clientY }
+        }))
+      } else {
+        // Regular click on empty: clear selection and start viewport drag
+        setCanvasState(prev => ({
+          ...prev,
+          selectedNode: null,
+          selectedNodes: new Set<string>(),
+          selectedEdge: null,
+          isDragging: true,
+          mousePos: { x: e.clientX, y: e.clientY }
+        }))
+        onNodeSelect(null)
+      }
     }
-  }, [screenToCanvas, isPointInNode, getPortAtPoint, onNodeSelect])
+  }, [screenToCanvas, isPointInNode, getPortAtPoint, getEdgeAtPoint, onNodeSelect, canvasState.nodes, canvasState.selectedNodes, isSpaceHeld])
 
   const handleMouseMove = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current
     if (!canvas) return
 
-    if (!canvasState.isDragging && !canvasState.isConnecting) {
+    if (!canvasState.isDragging && !canvasState.isConnecting && !canvasState.isSelecting) {
       const hoveredNode = getNodeAtPoint(e.clientX, e.clientY)
       setHoveredNodeId(hoveredNode ? hoveredNode.id : null)
       setHoveredEdgeId(hoveredNode ? null : getEdgeAtPoint(e.clientX, e.clientY))
@@ -365,7 +483,19 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
     const deltaX = e.clientX - canvasState.mousePos.x
     const deltaY = e.clientY - canvasState.mousePos.y
 
-    if (canvasState.isConnecting && canvasState.connectionStart) {
+    if (canvasState.isSelecting && canvasState.selectionBox) {
+      // Update selection box
+      const canvasPos = screenToCanvas(e.clientX, e.clientY)
+      setCanvasState(prev => ({
+        ...prev,
+        selectionBox: {
+          ...prev.selectionBox!,
+          endX: canvasPos.x,
+          endY: canvasPos.y
+        },
+        mousePos: { x: e.clientX, y: e.clientY }
+      }))
+    } else if (canvasState.isConnecting && canvasState.connectionStart) {
       // Update connection line
       const targetPort = getPortAtPoint(e.clientX, e.clientY)
       const canSnap = targetPort &&
@@ -377,8 +507,19 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
         ...prev,
         mousePos: { x: e.clientX, y: e.clientY }
       }))
-    } else if (canvasState.isDragging && canvasState.selectedNode) {
-      // Move selected node
+    } else if (canvasState.isDragging && isPanning) {
+      // Space+drag: pan viewport
+      setCanvasState(prev => ({
+        ...prev,
+        viewport: {
+          ...prev.viewport,
+          x: prev.viewport.x + deltaX,
+          y: prev.viewport.y + deltaY
+        },
+        mousePos: { x: e.clientX, y: e.clientY }
+      }))
+    } else if (canvasState.isDragging && canvasState.selectedNodes.size > 0) {
+      // Move all selected nodes
       const canvasDelta = {
         x: deltaX / canvasState.viewport.zoom,
         y: deltaY / canvasState.viewport.zoom
@@ -386,20 +527,34 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
 
       setCanvasState(prev => ({
         ...prev,
-        nodes: prev.nodes.map(node => 
-          node.id === prev.selectedNode
-            ? { ...node, x: node.x + canvasDelta.x, y: node.y + canvasDelta.y }
-            : node
-        ),
+        nodes: prev.nodes.map(node => {
+          if (prev.selectedNodes.has(node.id)) {
+            let newX = node.x + canvasDelta.x
+            let newY = node.y + canvasDelta.y
+            if (gridSnapEnabled) {
+              newX = snapToGrid(newX)
+              newY = snapToGrid(newY)
+            }
+            return { ...node, x: newX, y: newY }
+          }
+          return node
+        }),
         mousePos: { x: e.clientX, y: e.clientY }
       }))
 
       // Update parent state
-      const updatedNodes = canvasState.nodes.map(node => 
-        node.id === canvasState.selectedNode
-          ? { ...node, x: node.x + canvasDelta.x, y: node.y + canvasDelta.y }
-          : node
-      )
+      const updatedNodes = canvasState.nodes.map(node => {
+        if (canvasState.selectedNodes.has(node.id)) {
+          let newX = node.x + canvasDelta.x
+          let newY = node.y + canvasDelta.y
+          if (gridSnapEnabled) {
+            newX = snapToGrid(newX)
+            newY = snapToGrid(newY)
+          }
+          return { ...node, x: newX, y: newY }
+        }
+        return node
+      })
       onNodesChange(updatedNodes)
     } else if (canvasState.isDragging) {
       // Move viewport
@@ -413,13 +568,45 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
         mousePos: { x: e.clientX, y: e.clientY }
       }))
     }
-  }, [canvasState, onNodesChange, getNodeAtPoint, getEdgeAtPoint, getPortAtPoint])
+  }, [canvasState, onNodesChange, getNodeAtPoint, getEdgeAtPoint, getPortAtPoint, screenToCanvas, gridSnapEnabled, snapToGrid, isPanning])
 
   const handleMouseUp = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (canvasState.isSelecting && canvasState.selectionBox) {
+      // Find nodes within the selection box
+      const box = canvasState.selectionBox
+      const minX = Math.min(box.startX, box.endX)
+      const maxX = Math.max(box.startX, box.endX)
+      const minY = Math.min(box.startY, box.endY)
+      const maxY = Math.max(box.startY, box.endY)
+
+      const selectedNodeIds = new Set<string>()
+      for (const node of canvasState.nodes) {
+        // Check if node intersects with selection box
+        const nodeRight = node.x + node.width
+        const nodeBottom = node.y + node.height
+        if (node.x < maxX && nodeRight > minX && node.y < maxY && nodeBottom > minY) {
+          selectedNodeIds.add(node.id)
+        }
+      }
+
+      setCanvasState(prev => ({
+        ...prev,
+        isSelecting: false,
+        selectionBox: null,
+        selectedNodes: selectedNodeIds,
+        selectedNode: selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null
+      }))
+
+      if (selectedNodeIds.size === 1) {
+        onNodeSelect(Array.from(selectedNodeIds)[0])
+      }
+      return
+    }
+
     if (canvasState.isConnecting && canvasState.connectionStart) {
       // Check if we're over a target port
       const targetPort = getPortAtPoint(e.clientX, e.clientY)
-      
+
       if (targetPort &&
           targetPort.nodeId !== canvasState.connectionStart.nodeId &&
           targetPort.port.type === 'input') {
@@ -442,10 +629,13 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
       ...prev,
       isDragging: false,
       isConnecting: false,
+      isSelecting: false,
+      selectionBox: null,
       connectionStart: null
     }))
     setConnectionTarget(null)
-  }, [canvasState, getPortAtPoint, edges, onEdgesChange])
+    setIsPanning(false)
+  }, [canvasState, getPortAtPoint, edges, onEdgesChange, onNodeSelect])
 
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault()
@@ -458,6 +648,40 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
     const containerPos = screenToContainer(e.clientX, e.clientY)
     setContextMenu({ nodeId: targetNode.id, x: containerPos.x, y: containerPos.y })
   }, [getNodeAtPoint, screenToContainer])
+
+  // Handle mouse wheel zoom (centered on cursor)
+  const handleWheel = useCallback((e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault()
+
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    const rect = canvas.getBoundingClientRect()
+    const mouseX = e.clientX - rect.left
+    const mouseY = e.clientY - rect.top
+
+    // Zoom factor (negative deltaY = zoom in)
+    const zoomFactor = e.deltaY > 0 ? 0.9 : 1.1
+    const currentZoom = canvasState.viewport.zoom
+    const newZoom = Math.max(0.1, Math.min(3, currentZoom * zoomFactor))
+
+    // Calculate the point under cursor in canvas coordinates (before zoom)
+    const canvasX = (mouseX - canvasState.viewport.x) / currentZoom
+    const canvasY = (mouseY - canvasState.viewport.y) / currentZoom
+
+    // Calculate new viewport position to keep point under cursor stationary
+    const newViewportX = mouseX - canvasX * newZoom
+    const newViewportY = mouseY - canvasY * newZoom
+
+    setCanvasState(prev => ({
+      ...prev,
+      viewport: {
+        x: newViewportX,
+        y: newViewportY,
+        zoom: newZoom
+      }
+    }))
+  }, [canvasState.viewport])
 
   const updateNodeData = useCallback((nodeId: string, updates: Record<string, any>) => {
     const updatedNodes = canvasState.nodes.map((node) =>
@@ -592,6 +816,84 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
     })
   }, [])
 
+  // Zoom to fit all nodes
+  const zoomToFit = useCallback((padding = 50) => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    const canvasWidth = canvas.width
+    const canvasHeight = canvas.height
+
+    if (canvasState.nodes.length === 0) {
+      // Reset to default view
+      setCanvasState(prev => ({ ...prev, viewport: { x: 0, y: 0, zoom: 1 } }))
+      return
+    }
+
+    // Calculate bounding box of all nodes
+    const minX = Math.min(...canvasState.nodes.map(n => n.x))
+    const maxX = Math.max(...canvasState.nodes.map(n => n.x + n.width))
+    const minY = Math.min(...canvasState.nodes.map(n => n.y))
+    const maxY = Math.max(...canvasState.nodes.map(n => n.y + n.height))
+
+    // Calculate zoom to fit with padding
+    const contentWidth = maxX - minX + padding * 2
+    const contentHeight = maxY - minY + padding * 2
+    const zoomX = canvasWidth / contentWidth
+    const zoomY = canvasHeight / contentHeight
+    const zoom = Math.min(zoomX, zoomY, 1) // Don't zoom past 100%
+    const clampedZoom = Math.max(0.1, Math.min(3, zoom))
+
+    // Center content
+    const centerX = (minX + maxX) / 2
+    const centerY = (minY + maxY) / 2
+    const viewportX = (canvasWidth / 2) - (centerX * clampedZoom)
+    const viewportY = (canvasHeight / 2) - (centerY * clampedZoom)
+
+    setCanvasState(prev => ({
+      ...prev,
+      viewport: { x: viewportX, y: viewportY, zoom: clampedZoom }
+    }))
+  }, [canvasState.nodes])
+
+  // Auto-layout using dagre
+  const autoLayout = useCallback((direction: 'TB' | 'LR' = 'LR') => {
+    if (canvasState.nodes.length === 0) return
+
+    const g = new dagre.graphlib.Graph()
+    g.setGraph({ rankdir: direction, nodesep: 80, ranksep: 100 })
+    g.setDefaultEdgeLabel(() => ({}))
+
+    // Add nodes
+    canvasState.nodes.forEach(node => {
+      g.setNode(node.id, { width: node.width, height: node.height })
+    })
+
+    // Add edges
+    canvasState.edges.forEach(edge => {
+      g.setEdge(edge.sourceNode, edge.targetNode)
+    })
+
+    dagre.layout(g)
+
+    // Update positions
+    const layoutedNodes = canvasState.nodes.map(node => {
+      const pos = g.node(node.id)
+      return { ...node, x: pos.x - node.width / 2, y: pos.y - node.height / 2 }
+    })
+
+    setCanvasState(prev => ({ ...prev, nodes: layoutedNodes }))
+    onNodesChange(layoutedNodes)
+
+    // Fit view after layout
+    setTimeout(() => zoomToFit(), 50)
+  }, [canvasState.nodes, canvasState.edges, onNodesChange, zoomToFit])
+
+  // Handle viewport change from minimap
+  const handleViewportChange = useCallback((viewport: CanvasViewport) => {
+    setCanvasState(prev => ({ ...prev, viewport }))
+  }, [])
+
   // Handle double-click for adding nodes
 
   // Main rendering function
@@ -615,22 +917,42 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
     ctx.translate(viewport.x, viewport.y)
     ctx.scale(viewport.zoom, viewport.zoom)
 
-    // Draw grid
-    ctx.strokeStyle = '#e5e7eb'
-    ctx.lineWidth = 1 / viewport.zoom
+    // Draw background pattern
     const gridSize = 20
-    for (let x = -viewport.x / viewport.zoom; x < (width - viewport.x) / viewport.zoom; x += gridSize) {
-      ctx.beginPath()
-      ctx.moveTo(x, -viewport.y / viewport.zoom)
-      ctx.lineTo(x, (height - viewport.y) / viewport.zoom)
-      ctx.stroke()
+    const startX = Math.floor(-viewport.x / viewport.zoom / gridSize) * gridSize
+    const startY = Math.floor(-viewport.y / viewport.zoom / gridSize) * gridSize
+    const endX = Math.ceil((width - viewport.x) / viewport.zoom / gridSize) * gridSize
+    const endY = Math.ceil((height - viewport.y) / viewport.zoom / gridSize) * gridSize
+
+    if (backgroundPattern === 'grid') {
+      // Draw grid lines
+      ctx.strokeStyle = '#e5e7eb'
+      ctx.lineWidth = 1 / viewport.zoom
+      for (let x = startX; x <= endX; x += gridSize) {
+        ctx.beginPath()
+        ctx.moveTo(x, startY)
+        ctx.lineTo(x, endY)
+        ctx.stroke()
+      }
+      for (let y = startY; y <= endY; y += gridSize) {
+        ctx.beginPath()
+        ctx.moveTo(startX, y)
+        ctx.lineTo(endX, y)
+        ctx.stroke()
+      }
+    } else if (backgroundPattern === 'dots') {
+      // Draw dot pattern
+      ctx.fillStyle = '#d1d5db'
+      const dotSize = 2 / viewport.zoom
+      for (let x = startX; x <= endX; x += gridSize) {
+        for (let y = startY; y <= endY; y += gridSize) {
+          ctx.beginPath()
+          ctx.arc(x, y, dotSize, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
     }
-    for (let y = -viewport.y / viewport.zoom; y < (height - viewport.y) / viewport.zoom; y += gridSize) {
-      ctx.beginPath()
-      ctx.moveTo(-viewport.x / viewport.zoom, y)
-      ctx.lineTo((width - viewport.x) / viewport.zoom, y)
-      ctx.stroke()
-    }
+    // 'none' pattern: no background drawing
 
     const drawBezierEdge = (x1: number, y1: number, x2: number, y2: number) => {
       const offset = Math.max(60, Math.abs(x2 - x1) * 0.35)
@@ -704,17 +1026,36 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
     for (const node of canvasState.nodes) {
       const isActive = node.data?.isActive !== false
       const baseColor = nodeConfig.colors[node.type as keyof typeof nodeConfig.colors] || nodeConfig.colors.utility
+      const isSelected = node.id === canvasState.selectedNode
+      const isMultiSelected = canvasState.selectedNodes.has(node.id)
 
       // Node background
-      ctx.fillStyle = node.id === canvasState.selectedNode ? nodeConfig.colors.selected : baseColor
+      ctx.fillStyle = isSelected ? nodeConfig.colors.selected : baseColor
       if (!isActive) {
         ctx.fillStyle = '#9ca3af'
       }
-      
+
       // Draw rounded rectangle
       ctx.beginPath()
       ctx.roundRect(node.x, node.y, node.width, node.height, nodeConfig.cornerRadius)
       ctx.fill()
+
+      // Draw selection border for multi-selected nodes
+      if (isMultiSelected && !isSelected) {
+        ctx.strokeStyle = '#0ea5e9'
+        ctx.lineWidth = 3 / viewport.zoom
+        ctx.setLineDash([6 / viewport.zoom, 4 / viewport.zoom])
+        ctx.beginPath()
+        ctx.roundRect(node.x, node.y, node.width, node.height, nodeConfig.cornerRadius)
+        ctx.stroke()
+        ctx.setLineDash([])
+      } else if (isSelected) {
+        ctx.strokeStyle = '#0284c7'
+        ctx.lineWidth = 3 / viewport.zoom
+        ctx.beginPath()
+        ctx.roundRect(node.x, node.y, node.width, node.height, nodeConfig.cornerRadius)
+        ctx.stroke()
+      }
 
       // Node header
       ctx.fillStyle = isActive ? 'rgba(0, 0, 0, 0.1)' : 'rgba(0, 0, 0, 0.18)'
@@ -757,9 +1098,27 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
       }
     }
 
+    // Draw selection box
+    if (canvasState.isSelecting && canvasState.selectionBox) {
+      const box = canvasState.selectionBox
+      const x = Math.min(box.startX, box.endX)
+      const y = Math.min(box.startY, box.endY)
+      const w = Math.abs(box.endX - box.startX)
+      const h = Math.abs(box.endY - box.startY)
+
+      ctx.fillStyle = 'rgba(59, 130, 246, 0.1)'
+      ctx.fillRect(x, y, w, h)
+
+      ctx.strokeStyle = '#3b82f6'
+      ctx.lineWidth = 1.5 / viewport.zoom
+      ctx.setLineDash([6 / viewport.zoom, 4 / viewport.zoom])
+      ctx.strokeRect(x, y, w, h)
+      ctx.setLineDash([])
+    }
+
     // Restore context state
     ctx.restore()
-  }, [canvasState, screenToCanvas, nodeConfig, hoveredEdgeId, connectionTarget])
+  }, [canvasState, screenToCanvas, nodeConfig, hoveredEdgeId, connectionTarget, backgroundPattern])
 
   // Setup canvas and render loop
   useEffect(() => {
@@ -813,6 +1172,82 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
     }
   }, [contextMenu])
 
+  // Keyboard shortcuts: Ctrl+A (select all), Space (pan mode), Delete (delete selected)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Ctrl+A: Select all nodes
+      if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
+        // Only handle if canvas is focused (not in an input)
+        const active = document.activeElement
+        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return
+
+        e.preventDefault()
+        const allNodeIds = new Set(canvasState.nodes.map(n => n.id))
+        setCanvasState(prev => ({
+          ...prev,
+          selectedNodes: allNodeIds,
+          selectedNode: allNodeIds.size === 1 ? Array.from(allNodeIds)[0] : null
+        }))
+      }
+
+      // Space: Enable pan mode
+      if (e.code === 'Space' && !e.repeat) {
+        const active = document.activeElement
+        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return
+
+        e.preventDefault()
+        setIsSpaceHeld(true)
+      }
+
+      // Delete / Backspace: Delete selected nodes
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        const active = document.activeElement
+        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return
+
+        if (canvasState.selectedNodes.size > 0) {
+          e.preventDefault()
+          const nodesToDelete = canvasState.selectedNodes
+          const updatedNodes = canvasState.nodes.filter(n => !nodesToDelete.has(n.id))
+          const updatedEdges = canvasState.edges.filter(
+            edge => !nodesToDelete.has(edge.sourceNode) && !nodesToDelete.has(edge.targetNode)
+          )
+          setCanvasState(prev => ({
+            ...prev,
+            nodes: updatedNodes,
+            edges: updatedEdges,
+            selectedNode: null,
+            selectedNodes: new Set<string>()
+          }))
+          onNodesChange(updatedNodes)
+          onEdgesChange(updatedEdges)
+        } else if (canvasState.selectedEdge) {
+          e.preventDefault()
+          const updatedEdges = canvasState.edges.filter(edge => edge.id !== canvasState.selectedEdge)
+          setCanvasState(prev => ({
+            ...prev,
+            edges: updatedEdges,
+            selectedEdge: null
+          }))
+          onEdgesChange(updatedEdges)
+        }
+      }
+    }
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setIsSpaceHeld(false)
+        setIsPanning(false)
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('keyup', handleKeyUp)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('keyup', handleKeyUp)
+    }
+  }, [canvasState.nodes, canvasState.edges, canvasState.selectedNodes, canvasState.selectedEdge, onNodesChange, onEdgesChange])
+
   const hoveredNode = hoveredNodeId
     ? canvasState.nodes.find((node) => node.id === hoveredNodeId) || null
     : null
@@ -844,10 +1279,11 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
     >
       <canvas
         ref={canvasRef}
-        className="absolute inset-0 cursor-crosshair"
+        className={`absolute inset-0 ${isPanning ? 'cursor-grabbing' : isSpaceHeld ? 'cursor-grab' : 'cursor-crosshair'}`}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
+        onWheel={handleWheel}
         onContextMenu={handleContextMenu}
       />
 
@@ -1008,6 +1444,7 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
               variant="ghost"
               size="sm"
               onClick={() => handleZoom(0.1)}
+              title="Zoom in"
             >
               <ZoomIn className="h-4 w-4" />
             </Button>
@@ -1015,6 +1452,7 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
               variant="ghost"
               size="sm"
               onClick={() => handleZoom(-0.1)}
+              title="Zoom out"
             >
               <ZoomOut className="h-4 w-4" />
             </Button>
@@ -1022,8 +1460,44 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
               variant="ghost"
               size="sm"
               onClick={() => setCanvasState(prev => ({ ...prev, viewport: { x: 0, y: 0, zoom: 1 } }))}
+              title="Reset view"
             >
               <Maximize className="h-4 w-4" />
+            </Button>
+            <div className="w-full h-px bg-border my-1" />
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => zoomToFit()}
+              title="Fit all nodes"
+            >
+              <Maximize2 className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => autoLayout()}
+              title="Auto-layout"
+            >
+              <GitBranch className="h-4 w-4" />
+            </Button>
+            <Button
+              variant={gridSnapEnabled ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => setGridSnapEnabled(!gridSnapEnabled)}
+              title={gridSnapEnabled ? "Disable grid snap" : "Enable grid snap"}
+            >
+              <Grid3X3 className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={cycleBackgroundPattern}
+              title={`Background: ${backgroundPattern} (click to change)`}
+            >
+              {backgroundPattern === 'grid' && <Square className="h-4 w-4" />}
+              {backgroundPattern === 'dots' && <Circle className="h-4 w-4" />}
+              {backgroundPattern === 'none' && <Minus className="h-4 w-4" />}
             </Button>
           </div>
         </Card>
@@ -1033,12 +1507,26 @@ export const CustomWorkflowCanvas: React.FC<CustomWorkflowCanvasProps> = ({
       <div className="absolute bottom-4 left-4">
         <Card className="px-3 py-2">
           <div className="text-xs text-muted-foreground">
-            Zoom: {Math.round(canvasState.viewport.zoom * 100)}% | 
-            Nodes: {canvasState.nodes.length} | 
+            Zoom: {Math.round(canvasState.viewport.zoom * 100)}% |
+            Nodes: {canvasState.nodes.length} |
             Edges: {canvasState.edges.length}
+            {canvasState.selectedNodes.size > 1 && ` | Selected: ${canvasState.selectedNodes.size}`}
+            {gridSnapEnabled && ' | Snap'}
+            {isSpaceHeld && ' | Pan'}
+            {backgroundPattern !== 'grid' && ` | ${backgroundPattern === 'dots' ? 'Dots' : 'Clean'}`}
           </div>
         </Card>
       </div>
+
+      {/* Minimap */}
+      <CanvasMinimap
+        nodes={canvasState.nodes}
+        edges={canvasState.edges}
+        viewport={canvasState.viewport}
+        canvasWidth={canvasRef.current?.width || 800}
+        canvasHeight={canvasRef.current?.height || 600}
+        onViewportChange={handleViewportChange}
+      />
     </div>
   )
 }

@@ -399,13 +399,18 @@ class AgentRuntime:
                 try:
                     tools = await client.discover_tools()
                     tool_names = [t.name for t in tools]
-                    if tool_name in tool_names:
+                except Exception as e:
+                    logger.warning(f"Error discovering tools in client: {e}")
+                    continue
+
+                if tool_name in tool_names:
+                    try:
                         logger.info(f"Executing MCP tool: {tool_name}({arguments})")
                         result = await client.call_tool(tool_name, arguments)
                         return result
-                except Exception as e:
-                    logger.warning(f"Error checking tool in client: {e}")
-                    continue
+                    except Exception as e:
+                        logger.error(f"MCP tool execution failed: {tool_name} - {e}")
+                        return {"error": f"Tool '{tool_name}' failed: {str(e)}"}
 
             return {"error": f"Tool '{tool_name}' not found in any MCP server"}
 
@@ -531,8 +536,9 @@ class AgentRuntime:
         self,
         conversation_id: str,
         role: str,
-        content: str
-    ):
+        content: str,
+        message_id: Optional[str] = None
+    ) -> str:
         """
         Add message to conversation.
 
@@ -540,19 +546,50 @@ class AgentRuntime:
             conversation_id: Conversation ID
             role: Message role ("user" or "assistant")
             content: Message content
+            message_id: Optional message ID (auto-generated if not provided)
+
+        Returns:
+            The message ID
         """
+        import uuid
+
+        # Generate message ID if not provided
+        if not message_id:
+            message_id = f"msg_{uuid.uuid4().hex[:12]}"
+
         message = {
+            "id": message_id,
             "role": role,
             "content": content,
             "timestamp": datetime.utcnow()
         }
 
+        # Check if this is the first user message (to auto-generate title)
+        update_ops = {
+            "$push": {"messages": message},
+            "$set": {"last_message_at": datetime.utcnow()}
+        }
+
+        # Auto-generate title from first user message
+        if role == "user":
+            conv = await self.db.conversations.find_one(
+                {"_id": ObjectId(conversation_id)},
+                {"title": 1, "messages": 1}
+            )
+            if conv and not conv.get("title") and len(conv.get("messages", [])) == 0:
+                # Generate title from first message
+                title = content[:50] + "..." if len(content) > 50 else content
+                # Clean up title (first sentence or truncate)
+                for end in ['. ', '? ', '! ', '\n']:
+                    pos = title.find(end)
+                    if 0 < pos < 80:
+                        title = title[:pos + 1]
+                        break
+                update_ops["$set"]["title"] = title
+
         await self.db.conversations.update_one(
             {"_id": ObjectId(conversation_id)},
-            {
-                "$push": {"messages": message},
-                "$set": {"last_message_at": datetime.utcnow()}
-            }
+            update_ops
         )
 
         # Index message in ElasticSearch for search
@@ -577,6 +614,8 @@ class AgentRuntime:
             # Don't fail the operation if indexing fails
 
         logger.debug(f"Added {role} message to conversation {conversation_id}")
+
+        return message_id
 
     async def get_conversation_history(
         self,
