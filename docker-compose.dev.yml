@@ -1,18 +1,4 @@
-version: '3.8'
-
 services:
-  mongodb:
-    image: mongo:7
-    container_name: ai_agent_mongodb
-    ports:
-      - "27017:27017"
-    volumes:
-      - mongo_data:/data/db
-    environment:
-      MONGO_INITDB_DATABASE: ai_agent_platform
-    networks:
-      - ai_agent_network
-    restart: unless-stopped
 
   elasticsearch:
     image: elasticsearch:8.11.0
@@ -45,27 +31,12 @@ services:
       - ai_agent_network
     restart: unless-stopped
 
-  ollama:
-    image: ollama/ollama:latest
-    container_name: ai_agent_ollama
-    ports:
-      - "11434:11434"
-    volumes:
-      - ollama_data:/root/.ollama
-    networks:
-      - ai_agent_network
-    restart: unless-stopped
-
 volumes:
-  mongo_data:
-    driver: local
   es_data:
     driver: local
   qdrant_data:
     driver: local
-  ollama_data:
-    driver: local
-
+  
 networks:
   ai_agent_network:
     driver: bridge

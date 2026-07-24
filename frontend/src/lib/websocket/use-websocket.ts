@@ -38,6 +38,24 @@ export function useWebSocket({
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectTimeoutRef = useRef<NodeJS.Timeout>()
   const shouldReconnectRef = useRef(true)
+  const onMessageRef = useRef(onMessage)
+  const onErrorRef = useRef(onError)
+  const onConnectRef = useRef(onConnect)
+  const onDisconnectRef = useRef(onDisconnect)
+
+  // Keep latest handlers without re-creating the connection
+  useEffect(() => {
+    onMessageRef.current = onMessage
+  }, [onMessage])
+  useEffect(() => {
+    onErrorRef.current = onError
+  }, [onError])
+  useEffect(() => {
+    onConnectRef.current = onConnect
+  }, [onConnect])
+  useEffect(() => {
+    onDisconnectRef.current = onDisconnect
+  }, [onDisconnect])
 
   // Get WebSocket URL from environment
   const getWebSocketUrl = useCallback(() => {
@@ -58,6 +76,8 @@ export function useWebSocket({
       return
     }
 
+    // Ensure reconnects are allowed for this connection attempt
+    shouldReconnectRef.current = true
     setIsConnecting(true)
 
     try {
@@ -68,23 +88,23 @@ export function useWebSocket({
         console.log('WebSocket connected')
         setIsConnected(true)
         setIsConnecting(false)
-        onConnect?.()
+        onConnectRef.current?.()
       }
 
       ws.onmessage = (event) => {
         try {
           const message: ChatMessage = JSON.parse(event.data)
-          onMessage?.(message)
+          onMessageRef.current?.(message)
         } catch (error) {
           console.error('Failed to parse WebSocket message:', error)
-          onError?.(error as Error)
+          onErrorRef.current?.(error as Error)
         }
       }
 
       ws.onerror = (event) => {
         console.error('WebSocket error:', event)
         setIsConnecting(false)
-        onError?.(new Error('WebSocket connection error'))
+        onErrorRef.current?.(new Error('WebSocket connection error'))
       }
 
       ws.onclose = (event) => {
@@ -92,7 +112,7 @@ export function useWebSocket({
         setIsConnected(false)
         setIsConnecting(false)
         wsRef.current = null
-        onDisconnect?.()
+        onDisconnectRef.current?.()
 
         // Auto-reconnect if disconnected unexpectedly
         if (shouldReconnectRef.current && event.code !== 1000) {
@@ -107,9 +127,9 @@ export function useWebSocket({
     } catch (error) {
       console.error('Failed to create WebSocket:', error)
       setIsConnecting(false)
-      onError?.(error as Error)
+      onErrorRef.current?.(error as Error)
     }
-  }, [accessToken, getWebSocketUrl, onConnect, onMessage, onError, onDisconnect])
+  }, [accessToken, getWebSocketUrl])
 
   // Disconnect from WebSocket
   const disconnect = useCallback(() => {
@@ -128,9 +148,11 @@ export function useWebSocket({
   // Send message
   const sendMessage = useCallback(
     (message: string, currentConversationId?: string | null) => {
+      console.log('sendMessage called', { message, currentConversationId })
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
         console.error('WebSocket is not connected')
-        onError?.(new Error('WebSocket is not connected'))
+        connect()
+        onErrorRef.current?.(new Error('WebSocket is not connected'))
         return
       }
 
@@ -139,13 +161,18 @@ export function useWebSocket({
           message,
           conversation_id: currentConversationId || conversationId || null,
         }
+        console.debug('WS send', {
+          readyState: wsRef.current.readyState,
+          agentId,
+          payload,
+        })
         wsRef.current.send(JSON.stringify(payload))
       } catch (error) {
         console.error('Failed to send message:', error)
-        onError?.(error as Error)
+        onErrorRef.current?.(error as Error)
       }
     },
-    [conversationId, onError]
+    [conversationId, agentId, connect]
   )
 
   // Connect on mount if we have a token

@@ -9,7 +9,10 @@ import { Label } from '@/components/ui/label'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { apiClient } from '@/lib/api'
+import type { VariableSchema, VariableHistoryEntry } from '@/types'
 
 interface Variable {
   key: string
@@ -28,6 +31,11 @@ export default function VariablesPage() {
     queryFn: () => apiClient.getUserVariables(),
   })
 
+  const { data: currentUser } = useQuery({
+    queryKey: ['currentUser'],
+    queryFn: () => apiClient.getCurrentUser(),
+  })
+
   // Fetch organization variables
   const { data: orgVariables, isLoading: loadingOrg } = useQuery({
     queryKey: ['orgVariables'],
@@ -42,6 +50,28 @@ export default function VariablesPage() {
   const [orgVars, setOrgVars] = useState<Variable[]>([])
   const [newOrgKey, setNewOrgKey] = useState('')
   const [newOrgValue, setNewOrgValue] = useState('')
+
+  const [schemaScope, setSchemaScope] = useState<'organization' | 'user'>('organization')
+  const [schemaList, setSchemaList] = useState<VariableSchema[]>([])
+  const [schemaKey, setSchemaKey] = useState('')
+  const [schemaType, setSchemaType] = useState<'string' | 'number' | 'boolean' | 'object' | 'array'>('string')
+  const [schemaRequired, setSchemaRequired] = useState(false)
+
+  const scopeId = schemaScope === 'organization'
+    ? (process.env.NEXT_PUBLIC_DEFAULT_ORG_ID || 'default-org')
+    : (currentUser?._id || '')
+
+  const { data: schemaResponse, isLoading: loadingSchemas } = useQuery({
+    queryKey: ['variableSchemas', schemaScope, scopeId],
+    queryFn: () => apiClient.getVariableDefinitions(schemaScope, scopeId),
+    enabled: Boolean(scopeId),
+  })
+
+  const { data: historyResponse, isLoading: loadingHistory } = useQuery({
+    queryKey: ['variableHistory', schemaScope, scopeId],
+    queryFn: () => apiClient.getVariableHistory(schemaScope, scopeId),
+    enabled: Boolean(scopeId),
+  })
 
   // Initialize local state from API data
   useEffect(() => {
@@ -64,6 +94,12 @@ export default function VariablesPage() {
     }
   }, [orgVariables])
 
+  useEffect(() => {
+    if (schemaResponse?.schemas) {
+      setSchemaList(schemaResponse.schemas)
+    }
+  }, [schemaResponse])
+
   // Update mutations
   const updateUserVarsMutation = useMutation({
     mutationFn: (variables: Record<string, any>) =>
@@ -80,6 +116,16 @@ export default function VariablesPage() {
       apiClient.updateOrganizationVariables(variables),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['orgVariables'] })
+      setSuccess(true)
+      setTimeout(() => setSuccess(false), 3000)
+    },
+  })
+
+  const updateSchemaMutation = useMutation({
+    mutationFn: (schemas: VariableSchema[]) =>
+      apiClient.updateVariableDefinitions(schemaScope, scopeId, schemas),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['variableSchemas'] })
       setSuccess(true)
       setTimeout(() => setSuccess(false), 3000)
     },
@@ -115,6 +161,30 @@ export default function VariablesPage() {
 
   const handleUpdateOrgVar = (key: string, value: string) => {
     setOrgVars(orgVars.map((v) => (v.key === key ? { ...v, value } : v)))
+  }
+
+  const handleAddSchema = () => {
+    if (!schemaKey) return
+    if (schemaList.some((schema) => schema.key === schemaKey)) return
+
+    const nextList = [...schemaList, {
+      key: schemaKey,
+      data_type: schemaType,
+      required: schemaRequired,
+    }]
+
+    setSchemaList(nextList)
+    setSchemaKey('')
+    setSchemaRequired(false)
+  }
+
+  const handleRemoveSchema = (key: string) => {
+    setSchemaList(schemaList.filter((schema) => schema.key !== key))
+  }
+
+  const handleSaveSchemas = async () => {
+    if (!scopeId) return
+    await updateSchemaMutation.mutateAsync(schemaList)
   }
 
   const handleSave = async () => {
@@ -246,6 +316,8 @@ export default function VariablesPage() {
           <TabsTrigger value="user">User Variables</TabsTrigger>
           <TabsTrigger value="organization">Organization Variables</TabsTrigger>
           <TabsTrigger value="system">System Variables</TabsTrigger>
+          <TabsTrigger value="schemas">Schemas</TabsTrigger>
+          <TabsTrigger value="history">History</TabsTrigger>
         </TabsList>
 
         {/* User Variables Tab */}
@@ -418,6 +490,143 @@ export default function VariablesPage() {
                   <Badge variant="outline">Read-only</Badge>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* Schema Definitions Tab */}
+        <TabsContent value="schemas">
+          <Card>
+            <CardHeader>
+              <CardTitle>Variable Schemas</CardTitle>
+              <CardDescription>
+                Define variable validation rules per scope.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-center gap-3">
+                <Label className="text-sm">Scope</Label>
+                <Select value={schemaScope} onValueChange={(value) => setSchemaScope(value as 'organization' | 'user')}>
+                  <SelectTrigger className="w-48">
+                    <SelectValue placeholder="Select scope" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="organization">Organization</SelectItem>
+                    <SelectItem value="user">User</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {loadingSchemas ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Loading schemas...
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {schemaList.map((schema) => (
+                    <div key={schema.key} className="flex gap-2 items-center">
+                      <Input value={schema.key} disabled className="flex-1" />
+                      <Badge variant="outline" className="text-xs">{schema.data_type}</Badge>
+                      {schema.required && <Badge className="text-xs">Required</Badge>}
+                      <Button variant="ghost" size="icon" onClick={() => handleRemoveSchema(schema.key)}>
+                        <Trash2 className="h-4 w-4 text-destructive" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="pt-4 border-t space-y-3">
+                <h4 className="font-medium">Add Schema</h4>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <Input
+                    placeholder="Variable key"
+                    value={schemaKey}
+                    onChange={(event) => setSchemaKey(event.target.value)}
+                  />
+                  <Select value={schemaType} onValueChange={(value) => setSchemaType(value as any)}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Data type" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="string">String</SelectItem>
+                      <SelectItem value="number">Number</SelectItem>
+                      <SelectItem value="boolean">Boolean</SelectItem>
+                      <SelectItem value="object">Object</SelectItem>
+                      <SelectItem value="array">Array</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <div className="flex items-center gap-2">
+                    <Switch checked={schemaRequired} onCheckedChange={setSchemaRequired} />
+                    <Label className="text-sm">Required</Label>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <Button onClick={handleAddSchema} variant="outline">
+                    <Plus className="h-4 w-4 mr-2" />
+                    Add Schema
+                  </Button>
+                  <Button onClick={handleSaveSchemas} disabled={updateSchemaMutation.isPending}>
+                    {updateSchemaMutation.isPending ? (
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    ) : (
+                      <Save className="h-4 w-4 mr-2" />
+                    )}
+                    Save Schemas
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* History Tab */}
+        <TabsContent value="history">
+          <Card>
+            <CardHeader>
+              <CardTitle>Variable History</CardTitle>
+              <CardDescription>
+                Review recent variable changes per scope.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex items-center gap-3">
+                <Label className="text-sm">Scope</Label>
+                <Select value={schemaScope} onValueChange={(value) => setSchemaScope(value as 'organization' | 'user')}>
+                  <SelectTrigger className="w-48">
+                    <SelectValue placeholder="Select scope" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="organization">Organization</SelectItem>
+                    <SelectItem value="user">User</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {loadingHistory ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Loading history...
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {(historyResponse?.history || []).map((entry: VariableHistoryEntry) => (
+                    <div key={entry._id} className="border rounded-lg p-3 text-sm">
+                      <div className="flex items-center justify-between">
+                        <div className="font-medium">{entry.key}</div>
+                        <Badge variant="outline">{new Date(entry.updated_at).toLocaleString()}</Badge>
+                      </div>
+                      <div className="text-xs text-muted-foreground mt-2">
+                        From: {String(entry.old_value ?? '—')} → To: {String(entry.new_value ?? '—')}
+                      </div>
+                    </div>
+                  ))}
+                  {(!historyResponse?.history || historyResponse.history.length === 0) && (
+                    <p className="text-sm text-muted-foreground">No history available.</p>
+                  )}
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>

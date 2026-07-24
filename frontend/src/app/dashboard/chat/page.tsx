@@ -56,42 +56,46 @@ export default function ChatPage() {
   }
 
   return (
-    <div className="h-[calc(100vh-8rem)] flex flex-col space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold">Chat</h1>
-          <p className="text-muted-foreground mt-2">
-            {selectedAgent
-              ? `Chatting with ${selectedAgent.name}`
-              : 'Start a conversation with your AI agents'}
-          </p>
+    <div className="h-[calc(100vh-8rem)] md:h-[calc(100vh-8rem)] flex flex-col space-y-4 md:space-y-6">
+      {/* Header - Hidden when chat is active on mobile */}
+      {(!selectedAgentId || typeof window !== 'undefined' && window.innerWidth >= 768) && (
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-2xl md:text-3xl font-bold">Chat</h1>
+            <p className="text-muted-foreground mt-1 md:mt-2 text-sm md:text-base truncate">
+              {selectedAgent
+                ? `Chatting with ${selectedAgent.name}`
+                : 'Start a conversation with your AI agents'}
+            </p>
+          </div>
+          {selectedAgentId && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                setSelectedAgentId('')
+                setConversationId(null)
+              }}
+              className="shrink-0"
+            >
+              <ArrowLeft className="h-4 w-4 mr-2" />
+              <span className="hidden sm:inline">Change Agent</span>
+              <span className="sm:hidden">Back</span>
+            </Button>
+          )}
         </div>
-        {selectedAgentId && (
-          <Button
-            variant="outline"
-            onClick={() => {
-              setSelectedAgentId('')
-              setConversationId(null)
-            }}
-          >
-            <ArrowLeft className="h-4 w-4 mr-2" />
-            Change Agent
-          </Button>
-        )}
-      </div>
+      )}
 
       {/* Agent Selection */}
       {!selectedAgentId && (
-        <Card className="max-w-md mx-auto">
-          <CardHeader>
-            <CardTitle>Select an Agent</CardTitle>
+        <Card className="w-full max-w-md mx-auto">
+          <CardHeader className="pb-3 md:pb-6">
+            <CardTitle className="text-lg md:text-xl">Select an Agent</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             {agents.length === 0 ? (
-              <div className="text-center py-8">
-                <Bot className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-                <h3 className="text-lg font-semibold mb-2">No agents available</h3>
+              <div className="text-center py-6 md:py-8">
+                <Bot className="h-10 w-10 md:h-12 md:w-12 text-muted-foreground mx-auto mb-4" />
+                <h3 className="text-base md:text-lg font-semibold mb-2">No agents available</h3>
                 <p className="text-sm text-muted-foreground">
                   Create an agent first to start chatting.
                 </p>
@@ -99,14 +103,14 @@ export default function ChatPage() {
             ) : (
               <>
                 <div className="space-y-2">
-                  <Label>Choose an agent to chat with</Label>
+                  <Label className="text-sm">Choose an agent to chat with</Label>
                   <Select value={selectedAgentId} onValueChange={setSelectedAgentId}>
-                    <SelectTrigger>
+                    <SelectTrigger className="h-11 md:h-10">
                       <SelectValue placeholder="Select an agent..." />
                     </SelectTrigger>
                     <SelectContent>
                       {agents.map((agent) => (
-                        <SelectItem key={agent._id} value={agent._id}>
+                        <SelectItem key={agent._id} value={agent._id} className="py-3">
                           <div className="flex items-center gap-2">
                             <Bot className="h-4 w-4" />
                             <span>{agent.name}</span>
@@ -121,7 +125,7 @@ export default function ChatPage() {
                 </div>
 
                 {selectedAgent && (
-                  <div className="space-y-2 p-4 bg-muted rounded-lg">
+                  <div className="space-y-2 p-3 md:p-4 bg-muted rounded-lg">
                     <h4 className="font-medium text-sm">Agent Info</h4>
                     <div className="space-y-1 text-sm text-muted-foreground">
                       <p>
@@ -161,9 +165,9 @@ export default function ChatPage() {
 
       {/* Instructions */}
       {!selectedAgentId && agents.length > 0 && (
-        <Card className="max-w-md mx-auto">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+        <Card className="w-full max-w-md mx-auto">
+          <CardHeader className="pb-3 md:pb-6">
+            <CardTitle className="flex items-center gap-2 text-lg md:text-xl">
               <MessageSquare className="h-5 w-5" />
               How it works
             </CardTitle>
@@ -174,8 +178,11 @@ export default function ChatPage() {
               <li>Start typing your message in the chat input</li>
               <li>Get real-time responses streamed token-by-token</li>
               <li>Your conversation is automatically saved</li>
-              <li>Use the agent's tools and knowledge base during chat</li>
+              <li className="hidden md:list-item">Use the agent's tools and knowledge base during chat</li>
             </ol>
+            <p className="mt-4 text-xs text-muted-foreground md:hidden">
+              Tip: Swipe right to open conversation history
+            </p>
           </CardContent>
         </Card>
       )}

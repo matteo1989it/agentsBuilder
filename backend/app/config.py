@@ -69,6 +69,20 @@ class Settings(BaseSettings):
         description="HuggingFace embedding model"
     )
 
+    # LiteLLM Configuration
+    USE_LITELLM: bool = Field(
+        default=True,
+        description="Use LiteLLM as the unified model provider instead of LangChain"
+    )
+    LITELLM_ROUTING_STRATEGY: str = Field(
+        default="simple-shuffle",
+        description="LiteLLM router strategy: simple-shuffle, latency-based, cost-based"
+    )
+    LITELLM_NUM_RETRIES: int = Field(
+        default=3,
+        description="Number of retries for LiteLLM requests"
+    )
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

@@ -7,7 +7,7 @@
  * - Required user scopes and resources
  */
 
-import { LogtoConfig } from '@logto/next'
+import LogtoConfig from '@logto/next'
 
 const LOGTO_ENDPOINT = (process.env.NEXT_PUBLIC_LOGTO_ENDPOINT || '').replace(/\/+$/, '')
 if (!LOGTO_ENDPOINT) {

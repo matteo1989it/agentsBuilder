@@ -45,6 +45,18 @@ class VariableDefinition(BaseModel):
     is_required: bool = Field(default=False, description="Whether variable is required")
 
 
+class VariableSchema(BaseModel):
+    """Schema for validating variables."""
+    key: str = Field(..., description="Variable key (without scope prefix)")
+    data_type: str = Field(default="string", description="Expected data type")
+    required: bool = Field(default=False, description="Whether variable is required")
+    allowed_values: Optional[list[Any]] = Field(default=None, description="Allowed values")
+    pattern: Optional[str] = Field(default=None, description="Regex pattern for strings")
+    minimum: Optional[float] = Field(default=None, description="Minimum numeric value")
+    maximum: Optional[float] = Field(default=None, description="Maximum numeric value")
+    description: Optional[str] = Field(default=None, description="Variable description")
+
+
 class VariableContext(BaseModel):
     """Context containing all variable scopes for resolution."""
     system: Dict[str, Any] = Field(default_factory=dict)

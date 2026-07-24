@@ -1,85 +1,203 @@
 """
-Generic MCP Client
+MCP Client - MCP Standard Compliant
 
 A client for communicating with MCP (Model Context Protocol) servers.
-This client can work with ANY MCP server that follows the protocol.
+Uses the official MCP SDK for proper JSON-RPC communication.
 
-MCP servers expose tools that agents can use. The client:
-1. Discovers available tools from the server
-2. Validates tool parameters
-3. Executes tool calls
-4. Returns results to the agent
+Supports:
+- STDIO transport: Spawn subprocess, communicate via stdin/stdout
+- HTTP transport: SSE/Streamable HTTP for remote servers
+
+This client can work with ANY MCP-compliant server.
 """
 import logging
+import asyncio
 from typing import Dict, Any, List, Optional
-import httpx
-from pydantic import BaseModel, Field
+from contextlib import asynccontextmanager, AsyncExitStack
+
+from mcp.client.session import ClientSession
+from mcp.client.stdio import stdio_client, StdioServerParameters
+from mcp.client.streamable_http import streamable_http_client
+from mcp.client.sse import sse_client
+import mcp.types as mcp_types
+
+from app.mcp.models import MCPServerConfig, MCPTool, MCPToolParameter
 
 logger = logging.getLogger(__name__)
 
 
-class MCPToolParameter(BaseModel):
-    """Definition of a tool parameter."""
-    type: str
-    required: bool
-    description: str
-
-
-class MCPTool(BaseModel):
-    """Definition of an MCP tool."""
-    name: str
-    description: str
-    parameters: Dict[str, MCPToolParameter]
-
-
-class MCPServerConfig(BaseModel):
-    """Configuration for an MCP server connection."""
-    url: str = Field(..., description="Base URL of the MCP server")
-    timeout: int = Field(default=30, description="Request timeout in seconds")
-    headers: Optional[Dict[str, str]] = Field(default=None, description="Additional headers")
-
-
-class MCPClient:
+class MCPClientSession:
     """
-    Generic client for MCP servers.
+    Wrapper around MCP ClientSession for easier management.
 
-    This client can communicate with any MCP server that implements the protocol.
-    It handles tool discovery, validation, and execution.
+    Handles the lifecycle of MCP connections and provides a clean API
+    for tool discovery and execution.
     """
 
     def __init__(self, config: MCPServerConfig):
         """
-        Initialize MCP client.
+        Initialize MCP client session.
 
         Args:
             config: Server configuration
         """
         self.config = config
-        self.base_url = config.url.rstrip('/')
-        self.timeout = config.timeout
-        self.headers = config.headers or {}
+        self._session: Optional[ClientSession] = None
+        self._read_stream = None
+        self._write_stream = None
+        self._exit_stack: Optional[AsyncExitStack] = None
         self._tools_cache: Optional[List[MCPTool]] = None
+        self._connected = False
+
+    async def connect(self) -> None:
+        """
+        Establish connection to the MCP server.
+
+        For STDIO: Spawns subprocess and initializes communication
+        For HTTP: Connects to remote server via SSE/Streamable HTTP
+        """
+        if self._connected:
+            return
+
+        try:
+            if self.config.is_stdio():
+                await self._connect_stdio()
+            else:
+                await self._connect_http()
+
+            self._connected = True
+            logger.info(f"Connected to MCP server: {self.config.name}")
+
+        except Exception as e:
+            logger.error(f"Failed to connect to MCP server {self.config.name}: {e}")
+            # Clean up exit stack if connection failed
+            if self._exit_stack:
+                try:
+                    await self._exit_stack.aclose()
+                except Exception as cleanup_error:
+                    logger.debug(f"Error during cleanup after connection failure: {cleanup_error}")
+                self._exit_stack = None
+            self._session = None
+            self._read_stream = None
+            self._write_stream = None
+            raise
+
+    async def _connect_stdio(self) -> None:
+        """Connect using STDIO transport."""
+        server_params = StdioServerParameters(
+            command=self.config.command,
+            args=self.config.args,
+            env=self.config.env,
+            cwd=self.config.cwd
+        )
+
+        # Use AsyncExitStack to properly manage context managers
+        self._exit_stack = AsyncExitStack()
+        await self._exit_stack.__aenter__()
+
+        # Enter the stdio client context manager
+        self._read_stream, self._write_stream = await self._exit_stack.enter_async_context(
+            stdio_client(server_params)
+        )
+
+        # Create and initialize session
+        self._session = ClientSession(self._read_stream, self._write_stream)
+        await self._exit_stack.enter_async_context(self._session)
+        await self._session.initialize()
+
+    async def _connect_http(self) -> None:
+        """Connect using HTTP transport (Streamable HTTP or SSE)."""
+        import httpx
+
+        url = self.config.url
+
+        # Use AsyncExitStack to properly manage context managers
+        self._exit_stack = AsyncExitStack()
+        await self._exit_stack.__aenter__()
+
+        # Try streamable HTTP first (newer protocol)
+        try:
+            # Pass custom headers via httpx.AsyncClient
+            http_client = httpx.AsyncClient(
+                headers=self.config.headers or {},
+                timeout=httpx.Timeout(self.config.timeout or 30)
+            )
+            # Register httpx client for cleanup
+            await self._exit_stack.enter_async_context(http_client)
+
+            self._read_stream, self._write_stream, _ = await self._exit_stack.enter_async_context(
+                streamable_http_client(
+                    url=url,
+                    http_client=http_client,
+                    terminate_on_close=True
+                )
+            )
+        except Exception as e:
+            logger.debug(f"Streamable HTTP failed, trying SSE: {e}")
+            # Close the current exit stack and create a new one for SSE
+            await self._exit_stack.aclose()
+            self._exit_stack = AsyncExitStack()
+            await self._exit_stack.__aenter__()
+
+            # Fall back to SSE
+            self._read_stream, self._write_stream = await self._exit_stack.enter_async_context(
+                sse_client(
+                    url=url,
+                    headers=self.config.headers,
+                    timeout=self.config.timeout
+                )
+            )
+
+        # Create and initialize session
+        self._session = ClientSession(self._read_stream, self._write_stream)
+        await self._exit_stack.enter_async_context(self._session)
+        await self._session.initialize()
+
+    async def disconnect(self) -> None:
+        """Close the connection to the MCP server."""
+        if not self._connected:
+            return
+
+        try:
+            # AsyncExitStack handles closing all context managers in reverse order
+            if self._exit_stack:
+                await self._exit_stack.aclose()
+                self._exit_stack = None
+
+            self._session = None
+            self._read_stream = None
+            self._write_stream = None
+            self._connected = False
+            self._tools_cache = None
+
+            logger.info(f"Disconnected from MCP server: {self.config.name}")
+
+        except Exception as e:
+            logger.error(f"Error disconnecting from MCP server {self.config.name}: {e}")
+            # Reset state even on error to allow reconnection
+            self._exit_stack = None
+            self._session = None
+            self._read_stream = None
+            self._write_stream = None
+            self._connected = False
+            self._tools_cache = None
+            raise
 
     async def health_check(self) -> bool:
         """
-        Check if the MCP server is accessible.
+        Check if the MCP server is healthy via ping.
 
         Returns:
-            True if server is healthy, False otherwise
+            True if server responds to ping, False otherwise
         """
+        if not self._connected or not self._session:
+            return False
+
         try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                response = await client.get(
-                    f"{self.base_url}/health",
-                    headers=self.headers
-                )
-                response.raise_for_status()
-
-                data = response.json()
-                return data.get("status") in ["healthy", "degraded"]
-
+            await self._session.send_ping()
+            return True
         except Exception as e:
-            logger.error(f"MCP server health check failed: {e}")
+            logger.warning(f"MCP server ping failed: {e}")
             return False
 
     async def discover_tools(self, force_refresh: bool = False) -> List[MCPTool]:
@@ -91,51 +209,26 @@ class MCPClient:
 
         Returns:
             List of available tools
-
-        Raises:
-            httpx.HTTPError: If discovery fails
         """
-        # Return cached tools if available
         if self._tools_cache is not None and not force_refresh:
             return self._tools_cache
 
+        if not self._connected or not self._session:
+            raise RuntimeError("Not connected to MCP server")
+
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                logger.info(f"Discovering tools from MCP server: {self.base_url}")
+            result = await self._session.list_tools()
 
-                response = await client.get(
-                    f"{self.base_url}/tools",
-                    headers=self.headers
-                )
-                response.raise_for_status()
+            # Convert MCP SDK tools to our MCPTool format
+            tools = []
+            for mcp_tool in result.tools:
+                tool = MCPTool.from_mcp_tool(mcp_tool)
+                tools.append(tool)
 
-                data = response.json()
-                tools_data = data.get("tools", [])
+            self._tools_cache = tools
+            logger.info(f"Discovered {len(tools)} tools from MCP server: {self.config.name}")
 
-                # Parse tools
-                tools = []
-                for tool_data in tools_data:
-                    # Convert parameters to MCPToolParameter objects
-                    parameters = {}
-                    for param_name, param_info in tool_data.get("parameters", {}).items():
-                        parameters[param_name] = MCPToolParameter(
-                            type=param_info.get("type", "string"),
-                            required=param_info.get("required", False),
-                            description=param_info.get("description", "")
-                        )
-
-                    tool = MCPTool(
-                        name=tool_data["name"],
-                        description=tool_data["description"],
-                        parameters=parameters
-                    )
-                    tools.append(tool)
-
-                # Cache tools
-                self._tools_cache = tools
-
-                logger.info(f"Discovered {len(tools)} tools from MCP server")
-                return tools
+            return tools
 
         except Exception as e:
             logger.error(f"Failed to discover tools from MCP server: {e}")
@@ -154,32 +247,148 @@ class MCPClient:
         tools = await self.discover_tools()
         return next((tool for tool in tools if tool.name == tool_name), None)
 
-    def validate_parameters(
+    async def call_tool(
         self,
-        tool: MCPTool,
-        parameters: Dict[str, Any]
-    ) -> tuple[bool, Optional[str]]:
+        tool_name: str,
+        arguments: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
         """
-        Validate parameters for a tool call.
+        Execute a tool call on the MCP server.
 
         Args:
-            tool: Tool definition
-            parameters: Parameters to validate
+            tool_name: Name of the tool to call
+            arguments: Tool arguments
 
         Returns:
-            Tuple of (is_valid, error_message)
+            Tool execution result
+
+        Raises:
+            RuntimeError: If not connected
+            ValueError: If tool call fails
         """
-        # Check required parameters
-        for param_name, param_def in tool.parameters.items():
-            if param_def.required and param_name not in parameters:
-                return False, f"Missing required parameter: {param_name}"
+        if not self._connected or not self._session:
+            raise RuntimeError("Not connected to MCP server")
 
-        # Check for unknown parameters
-        for param_name in parameters.keys():
-            if param_name not in tool.parameters:
-                logger.warning(f"Unknown parameter: {param_name} for tool {tool.name}")
+        arguments = arguments or {}
 
-        return True, None
+        try:
+            logger.info(f"Calling MCP tool: {tool_name}")
+            result = await self._session.call_tool(tool_name, arguments)
+
+            # Process the result
+            if result.isError:
+                error_msg = "Tool execution failed"
+                if result.content:
+                    for content in result.content:
+                        if hasattr(content, 'text'):
+                            error_msg = content.text
+                            break
+                raise ValueError(f"MCP tool error: {error_msg}")
+
+            # Extract content from result
+            response_data = {"success": True, "content": []}
+
+            if result.content:
+                for content in result.content:
+                    if hasattr(content, 'text'):
+                        response_data["content"].append({
+                            "type": "text",
+                            "text": content.text
+                        })
+                    elif hasattr(content, 'data'):
+                        response_data["content"].append({
+                            "type": "resource",
+                            "data": content.data
+                        })
+
+            # For simple text responses, extract directly
+            if len(response_data["content"]) == 1 and response_data["content"][0].get("type") == "text":
+                text_content = response_data["content"][0]["text"]
+                # Try to parse as JSON for structured data
+                try:
+                    import json
+                    return json.loads(text_content)
+                except (json.JSONDecodeError, TypeError):
+                    return {"data": text_content}
+
+            return response_data
+
+        except Exception as e:
+            logger.error(f"MCP tool call failed: {tool_name} - {e}")
+            raise
+
+    @property
+    def is_connected(self) -> bool:
+        """Check if currently connected to the MCP server."""
+        return self._connected
+
+
+class MCPClient:
+    """
+    High-level MCP client with automatic connection management.
+
+    Provides backward-compatible API while using the new MCP SDK.
+    Automatically manages connection lifecycle.
+    """
+
+    def __init__(self, config: MCPServerConfig):
+        """
+        Initialize MCP client.
+
+        Args:
+            config: Server configuration
+        """
+        self.config = config
+        self._session: Optional[MCPClientSession] = None
+        self._lock = asyncio.Lock()
+
+    async def _ensure_connected(self) -> MCPClientSession:
+        """Ensure we have an active connection."""
+        async with self._lock:
+            if self._session is None or not self._session.is_connected:
+                self._session = MCPClientSession(self.config)
+                await self._session.connect()
+            return self._session
+
+    async def health_check(self) -> bool:
+        """
+        Check if the MCP server is accessible.
+
+        Returns:
+            True if server is healthy, False otherwise
+        """
+        try:
+            session = await self._ensure_connected()
+            return await session.health_check()
+        except Exception as e:
+            logger.error(f"MCP server health check failed: {e}")
+            return False
+
+    async def discover_tools(self, force_refresh: bool = False) -> List[MCPTool]:
+        """
+        Discover available tools from the MCP server.
+
+        Args:
+            force_refresh: Force refresh of cached tools
+
+        Returns:
+            List of available tools
+        """
+        session = await self._ensure_connected()
+        return await session.discover_tools(force_refresh=force_refresh)
+
+    async def get_tool(self, tool_name: str) -> Optional[MCPTool]:
+        """
+        Get a specific tool by name.
+
+        Args:
+            tool_name: Name of the tool
+
+        Returns:
+            Tool definition or None if not found
+        """
+        session = await self._ensure_connected()
+        return await session.get_tool(tool_name)
 
     async def call_tool(
         self,
@@ -195,42 +404,9 @@ class MCPClient:
 
         Returns:
             Tool execution result
-
-        Raises:
-            ValueError: If tool not found or parameters invalid
-            httpx.HTTPError: If tool call fails
         """
-        parameters = parameters or {}
-
-        # Get tool definition
-        tool = await self.get_tool(tool_name)
-        if tool is None:
-            raise ValueError(f"Tool not found: {tool_name}")
-
-        # Validate parameters
-        is_valid, error_message = self.validate_parameters(tool, parameters)
-        if not is_valid:
-            raise ValueError(f"Invalid parameters: {error_message}")
-
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                logger.info(f"Calling MCP tool: {tool_name}")
-
-                response = await client.post(
-                    f"{self.base_url}/tools/{tool_name}",
-                    json=parameters,
-                    headers={**self.headers, "Content-Type": "application/json"}
-                )
-                response.raise_for_status()
-
-                result = response.json()
-                logger.info(f"MCP tool call successful: {tool_name}")
-
-                return result
-
-        except httpx.HTTPError as e:
-            logger.error(f"MCP tool call failed: {tool_name} - {e}")
-            raise
+        session = await self._ensure_connected()
+        return await session.call_tool(tool_name, parameters)
 
     async def get_tools_for_agent(self) -> List[Dict[str, Any]]:
         """
@@ -243,7 +419,6 @@ class MCPClient:
 
         langchain_tools = []
         for tool in tools:
-            # Convert to LangChain tool format
             langchain_tool = {
                 "name": tool.name,
                 "description": tool.description,
@@ -267,22 +442,33 @@ class MCPClient:
 
         return langchain_tools
 
+    async def close(self) -> None:
+        """Close the client connection."""
+        async with self._lock:
+            if self._session:
+                await self._session.disconnect()
+                self._session = None
+
 
 class MCPClientManager:
     """
     Manager for multiple MCP client connections.
 
-    Agents can use multiple MCP servers. This manager handles
-    creating and caching connections to different servers.
+    Handles creating and caching connections to different MCP servers.
+    Supports both STDIO and HTTP transports.
     """
 
     def __init__(self):
         """Initialize MCP client manager."""
         self._clients: Dict[str, MCPClient] = {}
+        self._lock = asyncio.Lock()
 
     def get_client(self, server_name: str, config: MCPServerConfig) -> MCPClient:
         """
-        Get or create an MCP client for a server.
+        Get or create an MCP client for a server (synchronous version).
+
+        This method is kept for backward compatibility.
+        For async code, prefer get_or_create_client().
 
         Args:
             server_name: Unique name for the server
@@ -295,13 +481,65 @@ class MCPClientManager:
             logger.info(f"Creating new MCP client for: {server_name}")
             self._clients[server_name] = MCPClient(config)
         else:
-            # Update config if changed
-            client = self._clients[server_name]
-            if client.config.url != config.url:
+            # Check if config changed
+            existing = self._clients[server_name]
+            if self._config_changed(existing.config, config):
                 logger.info(f"Updating MCP client config for: {server_name}")
+                # Close old client asynchronously in background
+                asyncio.create_task(self._close_client_async(existing))
                 self._clients[server_name] = MCPClient(config)
 
         return self._clients[server_name]
+
+    async def get_or_create_client(
+        self,
+        server_name: str,
+        config: MCPServerConfig
+    ) -> MCPClient:
+        """
+        Get or create an MCP client for a server (async version).
+
+        Args:
+            server_name: Unique name for the server
+            config: Server configuration
+
+        Returns:
+            MCP client instance
+        """
+        async with self._lock:
+            if server_name not in self._clients:
+                logger.info(f"Creating new MCP client for: {server_name}")
+                self._clients[server_name] = MCPClient(config)
+            else:
+                # Check if config changed
+                existing = self._clients[server_name]
+                if self._config_changed(existing.config, config):
+                    logger.info(f"Updating MCP client config for: {server_name}")
+                    await existing.close()
+                    self._clients[server_name] = MCPClient(config)
+
+        return self._clients[server_name]
+
+    def _config_changed(self, old: MCPServerConfig, new: MCPServerConfig) -> bool:
+        """Check if configuration has changed."""
+        if old.transport != new.transport:
+            return True
+        if old.is_stdio():
+            return (old.command != new.command or
+                    old.args != new.args or
+                    old.env != new.env or
+                    old.cwd != new.cwd)
+        else:
+            return (old.url != new.url or
+                    old.headers != new.headers or
+                    old.timeout != new.timeout)
+
+    async def _close_client_async(self, client: MCPClient) -> None:
+        """Close a client asynchronously."""
+        try:
+            await client.close()
+        except Exception as e:
+            logger.error(f"Error closing MCP client: {e}")
 
     async def discover_all_tools(self) -> Dict[str, List[MCPTool]]:
         """
@@ -334,6 +572,28 @@ class MCPClientManager:
 
         return health_status
 
+    async def close_all(self) -> None:
+        """Close all client connections."""
+        async with self._lock:
+            for client in self._clients.values():
+                try:
+                    await client.close()
+                except Exception as e:
+                    logger.error(f"Error closing MCP client: {e}")
+            self._clients.clear()
+
 
 # Global MCP client manager instance
 mcp_manager = MCPClientManager()
+
+
+# Re-export models for backward compatibility
+__all__ = [
+    'MCPClient',
+    'MCPClientSession',
+    'MCPClientManager',
+    'MCPServerConfig',
+    'MCPTool',
+    'MCPToolParameter',
+    'mcp_manager'
+]

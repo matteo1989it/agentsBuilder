@@ -19,12 +19,9 @@ pydantic-settings==2.5.2
 pydantic[email]
 
 # AI/ML Libraries
-langchain==0.1.0
-langchain-openai==0.0.5
-langchain-anthropic==0.1.1
-langchain-community==0.0.13
-langgraph==0.0.20
+litellm
 sentence-transformers==2.3.1
+fast-agent-mcp  # Multi-agent workflow orchestration
 
 # Document Processing
 pypdf==3.17.4

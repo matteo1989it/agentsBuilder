@@ -2,74 +2,98 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { ArrowLeft, Save, Loader2 } from 'lucide-react'
+import { ArrowLeft, Save, Loader2, Sparkles } from 'lucide-react'
 import Link from 'next/link'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardFooter, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { PromptEditor } from '@/components/editor/prompt-editor'
+import { WizardProgress } from '@/components/ui/wizard-progress'
+import { VariableManager } from '@/components/editor/VariableManager'
+import { EnhancedSystemPrompt } from '@/components/editor/EnhancedSystemPrompt'
+import { MCPToolSelector } from '@/components/agent/mcp-tool-selector'
+import { LiteLLMModelSelector } from '@/components/agent/litellm-model-selector'
+import { WorkflowPatternSelector } from '@/components/agent/workflow-pattern-selector'
+import { AgentTemplateSelector, AgentTemplate, AGENT_TEMPLATES } from '@/components/agent/agent-templates'
 import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
 import { apiClient } from '@/lib/api'
-import type { CreateAgentRequest, ModelConfig, ToolConfig } from '@/types'
+import type { CreateAgentRequest, ModelConfig, ToolConfig, MemoryConfig, ToolUseConfig, WorkflowConfig } from '@/types'
 
 export default function NewAgentPage() {
   const router = useRouter()
   const queryClient = useQueryClient()
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [agentId] = useState<string | undefined>(undefined)
+  // Wizard steps: mapping of step keys to UI sections - workflow step added when type is 'workflow'
+  const [step, setStep] = useState<number>(0)
+
+  // Template state
+  const [selectedTemplate, setSelectedTemplate] = useState<AgentTemplate | null>(null)
 
   // Form state
   const [name, setName] = useState('')
-  const [type, setType] = useState<'single' | 'workflow'>('single')
+  const [type, setType] = useState<'simple' | 'workflow'>('simple')
+  const [workflowConfig, setWorkflowConfig] = useState<WorkflowConfig | undefined>(undefined)
+
+  // Dynamic step keys based on type - template is always the first step
+  const STEP_KEYS = type === 'workflow'
+    ? ['template','basic','workflow','model','tools','memory','variables'] as const
+    : ['template','basic','prompt','model','tools','memory','variables'] as const
+
+  // Handle template selection
+  const handleTemplateSelect = (template: AgentTemplate) => {
+    setSelectedTemplate(template)
+
+    // If not blank template, populate fields
+    if (template.id !== 'blank') {
+      setName(template.name)
+      setSystemPrompt(template.systemPrompt)
+      setModel(template.suggestedModel)
+    }
+
+    // Auto-advance to next step
+    setStep(1)
+  }
+
   const [systemPrompt, setSystemPrompt] = useState(
     `You are a helpful AI assistant.
 
-Your role is to assist users with their questions and tasks.
+    Your role is to assist users with their questions and tasks.
 
-Guidelines:
-1. Be helpful and informative
-2. Ask clarifying questions when needed
-3. Provide accurate information
-4. Be concise but thorough`
+    Guidelines:
+    1. Be helpful and informative
+    2. Ask clarifying questions when needed
+    3. Provide accurate information
+    4. Be concise but thorough`
   )
 
   // Model configuration
-  const [provider, setProvider] = useState<'openai' | 'anthropic' | 'ollama'>('openai')
-  const [model, setModel] = useState('gpt-4-turbo-preview')
+  const [provider, setProvider] = useState('openai')
+  const [model, setModel] = useState('gpt-4-turbo')
   const [temperature, setTemperature] = useState('0.7')
   const [maxTokens, setMaxTokens] = useState('')
 
   // Tools and variables
   const [tools, setTools] = useState<ToolConfig[]>([])
+  const [toolUseEnabled, setToolUseEnabled] = useState(true)
+  const [toolAllowlist, setToolAllowlist] = useState<string[]>([])
   const [requiredVars, setRequiredVars] = useState<string[]>(['name'])
   const [optionalVars, setOptionalVars] = useState<string[]>([])
   const [newVar, setNewVar] = useState('')
 
+  // Memory settings
+  const [memoryStrategy, setMemoryStrategy] = useState<'window' | 'summary'>('window')
+  const [memoryWindowSize, setMemoryWindowSize] = useState('10')
+  const [includeSystemPrompt, setIncludeSystemPrompt] = useState(true)
+
   // RAG settings
   const [ragEnabled, setRagEnabled] = useState(false)
-
-  const modelOptions = {
-    openai: [
-      'gpt-4-turbo-preview',
-      'gpt-4',
-      'gpt-3.5-turbo',
-    ],
-    anthropic: [
-      'claude-3-5-sonnet-20241022',
-      'claude-3-opus-20240229',
-      'claude-3-sonnet-20240229',
-      'claude-3-haiku-20240307',
-    ],
-    ollama: [
-      'llama2',
-      'mistral',
-      'codellama',
-    ],
-  }
 
   const handleAddRequiredVar = () => {
     if (newVar && !requiredVars.includes(newVar)) {
@@ -118,9 +142,19 @@ Guidelines:
         system_prompt_template: systemPrompt,
         model_config: modelConfig,
         tools,
+        tool_use_config: {
+          enabled: toolUseEnabled,
+          allowlist: toolAllowlist,
+        },
+        memory_config: {
+          strategy: memoryStrategy,
+          window_size: parseInt(memoryWindowSize) || 10,
+          include_system: includeSystemPrompt,
+        },
         rag_enabled: ragEnabled,
         required_user_variables: requiredVars,
         optional_user_variables: optionalVars,
+        ...(type === 'workflow' && workflowConfig && { workflow_config: workflowConfig }),
       }
 
       await createAgentMutation.mutateAsync(agentData)
@@ -161,6 +195,16 @@ Guidelines:
           )}
         </Button>
       </div>
+      {/* Progress bar (always visible) with navigation controls */}
+      <div className="w-full my-2">
+        <div className="flex items-center justify-between">
+          <div className="flex gap-2">
+            <button onClick={() => setStep((s) => Math.max(0, s - 1))} className="px-3 py-1.5 border rounded-md text-sm">Back</button>
+            <button onClick={() => setStep((s) => Math.min(STEP_KEYS.length - 1, s + 1))} className="px-3 py-1.5 border rounded-md text-sm">Next</button>
+          </div>
+          <WizardProgress current={step} total={STEP_KEYS.length} />
+        </div>
+      </div>
 
       {/* Error message */}
       {error && (
@@ -171,14 +215,51 @@ Guidelines:
         </Card>
       )}
 
-      <Tabs defaultValue="basic" className="space-y-4">
+  <Tabs value={STEP_KEYS[step]} onValueChange={(v) => {
+    const idx = (STEP_KEYS as any).indexOf(v)
+    if (idx >= 0) setStep(idx)
+  }} className="space-y-4">
         <TabsList>
+          <TabsTrigger value="template">
+            <Sparkles className="h-4 w-4 mr-1" />
+            Template
+          </TabsTrigger>
           <TabsTrigger value="basic">Basic Info</TabsTrigger>
-          <TabsTrigger value="prompt">System Prompt</TabsTrigger>
+          {type === 'workflow' ? (
+            <TabsTrigger value="workflow">Workflow Config</TabsTrigger>
+          ) : (
+            <TabsTrigger value="prompt">System Prompt</TabsTrigger>
+          )}
           <TabsTrigger value="model">Model Config</TabsTrigger>
           <TabsTrigger value="tools">Tools</TabsTrigger>
+          <TabsTrigger value="memory">Memory & Tool Controls</TabsTrigger>
           <TabsTrigger value="variables">Variables</TabsTrigger>
         </TabsList>
+
+        {/* Template Selection Tab */}
+        <TabsContent value="template">
+          <Card>
+            <CardHeader>
+              <CardTitle>Choose a Template</CardTitle>
+              <CardDescription>
+                Start with a pre-configured template or create from scratch. Templates provide optimized system prompts and settings for common use cases.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <AgentTemplateSelector
+                onSelect={handleTemplateSelect}
+                selectedId={selectedTemplate?.id}
+              />
+            </CardContent>
+            <CardFooter className="flex justify-between items-center p-4 mt-2">
+              <span className="text-sm text-muted-foreground">Step {step + 1} of {STEP_KEYS.length}</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" disabled>Back</Button>
+                <Button variant="outline" size="sm" onClick={() => setStep(1)}>Skip Template</Button>
+              </div>
+            </CardFooter>
+          </Card>
+        </TabsContent>
 
         {/* Basic Info Tab */}
         <TabsContent value="basic">
@@ -206,147 +287,121 @@ Guidelines:
               <div className="space-y-2">
                 <Label htmlFor="type">Agent Type</Label>
                 <div className="relative">
-                  <Select value={type} onValueChange={(v) => setType(v as 'single' | 'workflow')}>
+                  <Select value={type} onValueChange={(v) => {
+                    setType(v as 'simple' | 'workflow')
+                    setStep(0) // Reset to first step when changing type
+                    if (v === 'simple') {
+                      setWorkflowConfig(undefined)
+                    }
+                  }}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="single">Single Agent</SelectItem>
+                      <SelectItem value="simple">Simple Agent</SelectItem>
                       <SelectItem value="workflow">Multi-Agent Workflow</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Single agents work independently. Workflows orchestrate multiple agents.
+                  Simple agents work independently. Workflows orchestrate multiple agents using various patterns (chain, parallel, router, etc.).
                 </p>
               </div>
-
-              {type === 'workflow' && (
-                <div className="p-4 border rounded-lg bg-muted/50">
-                  <p className="text-sm text-muted-foreground">
-                    Multi-agent workflows are not yet implemented in this UI.
-                    Please create a single agent for now.
-                  </p>
-                </div>
-              )}
             </CardContent>
           </Card>
         </TabsContent>
 
-        {/* System Prompt Tab */}
-        <TabsContent value="prompt">
+         {/* System Prompt Tab */}
+         <TabsContent value="prompt">
+            <div className="space-y-6">
+             {/* Prompt Editor */}
+             <Card>
+               <CardHeader>
+                 <CardTitle>System Prompt</CardTitle>
+                 <CardDescription>
+                   Define your agent's behavior and personality. Use {'{{'} and {'}}'}  for variables.
+                 </CardDescription>
+               </CardHeader>
+               <CardContent>
+                 <PromptEditor
+                   value={systemPrompt}
+                   onChange={setSystemPrompt}
+                   height="400px"
+                 />
+               </CardContent>
+               <CardFooter className="flex justify-between items-center p-4 mt-2">
+                <span className="text-sm text-muted-foreground">Step {step+1} of {STEP_KEYS.length}</span>
+                <div className="flex gap-2">
+                  <Button variant="ghost" size="sm" onClick={() => setStep((s) => Math.max(0, s-1))} disabled={step === 0}>Back</Button>
+                  <Button variant="outline" size="sm" onClick={() => setStep((s) => Math.min(STEP_KEYS.length-1, s+1))}>Next</Button>
+                </div>
+              </CardFooter>
+             </Card>
+
+              {/* Variable Manager */}
+              <VariableManager
+                systemPrompt={systemPrompt}
+                onChange={setSystemPrompt}
+              />
+              
+            </div>
+          </TabsContent>
+
+        {/* Workflow Configuration Tab (only for workflow type) */}
+        <TabsContent value="workflow">
           <Card>
             <CardHeader>
-              <CardTitle>System Prompt</CardTitle>
+              <CardTitle>Workflow Configuration</CardTitle>
               <CardDescription>
-                Define your agent's behavior and personality. Use {'{{'} and {'}}'}  for variables.
+                Select a workflow pattern and configure how agents collaborate to complete tasks.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <PromptEditor
-                value={systemPrompt}
-                onChange={setSystemPrompt}
-                height="500px"
+              <WorkflowPatternSelector
+                value={workflowConfig}
+                onChange={setWorkflowConfig}
+                orgId={process.env.NEXT_PUBLIC_DEFAULT_ORG_ID || 'default-org'}
               />
-              <div className="mt-4 p-4 border rounded-lg bg-muted/50">
-                <p className="text-sm font-medium mb-2">Available Variables:</p>
-                <div className="flex flex-wrap gap-2">
-                  <Badge variant="outline">{'{{system.current_date}}'}</Badge>
-                  <Badge variant="outline">{'{{system.current_time}}'}</Badge>
-                  <Badge variant="outline">{'{{user.name}}'}</Badge>
-                  <Badge variant="outline">{'{{user.email}}'}</Badge>
-                  <Badge variant="outline">{'{{organization.company_name}}'}</Badge>
-                  <Badge variant="outline">{'{{agent.agent_specialty}}'}</Badge>
-                </div>
-              </div>
             </CardContent>
+            <CardFooter className="flex justify-between items-center p-4">
+              <span className="text-sm text-muted-foreground">Step {step+1} of {STEP_KEYS.length}</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setStep((s) => Math.max(0, s-1))} disabled={step === 0}>Back</Button>
+                <Button variant="outline" size="sm" onClick={() => setStep((s) => Math.min(STEP_KEYS.length-1, s+1))}>Next</Button>
+              </div>
+            </CardFooter>
           </Card>
         </TabsContent>
 
-        {/* Model Config Tab */}
+         {/* Model Config Tab */}
         <TabsContent value="model">
           <Card>
             <CardHeader>
               <CardTitle>Model Configuration</CardTitle>
               <CardDescription>
-                Choose the AI model and configure its parameters
+                Choose the AI model and configure its parameters. Powered by LiteLLM with support for 100+ providers.
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="provider">Model Provider</Label>
-                  <div className="relative">
-                    <Select
-                      value={provider}
-                      onValueChange={(v) => {
-                        setProvider(v as 'openai' | 'anthropic' | 'ollama')
-                        setModel(modelOptions[v as keyof typeof modelOptions][0])
-                      }}
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="openai">OpenAI</SelectItem>
-                        <SelectItem value="anthropic">Anthropic</SelectItem>
-                        <SelectItem value="ollama">Ollama (Local)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="model">Model</Label>
-                  <div className="relative">
-                    <Select value={model} onValueChange={setModel}>
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {modelOptions[provider].map((m) => (
-                          <SelectItem key={m} value={m}>
-                            {m}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="temperature">Temperature</Label>
-                  <Input
-                    id="temperature"
-                    type="number"
-                    min="0"
-                    max="2"
-                    step="0.1"
-                    value={temperature}
-                    onChange={(e) => setTemperature(e.target.value)}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Higher = more creative (0-2). Default: 0.7
-                  </p>
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="maxTokens">Max Tokens (Optional)</Label>
-                  <Input
-                    id="maxTokens"
-                    type="number"
-                    placeholder="Leave empty for default"
-                    value={maxTokens}
-                    onChange={(e) => setMaxTokens(e.target.value)}
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Maximum response length
-                  </p>
-                </div>
-              </div>
+            <CardContent>
+              <LiteLLMModelSelector
+                provider={provider}
+                model={model}
+                temperature={temperature}
+                maxTokens={maxTokens}
+                onProviderChange={setProvider}
+                onModelChange={setModel}
+                onTemperatureChange={setTemperature}
+                onMaxTokensChange={setMaxTokens}
+                showModelInfo={true}
+              />
             </CardContent>
+            <CardFooter className="flex justify-between items-center p-4">
+              <span className="text-sm text-muted-foreground">Step {step+1} of {STEP_KEYS.length}</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setStep((s) => Math.max(0, s-1))} disabled={step === 0}>Back</Button>
+                <Button variant="outline" size="sm" onClick={() => setStep((s) => Math.min(STEP_KEYS.length-1, s+1))}>Next</Button>
+              </div>
+            </CardFooter>
           </Card>
         </TabsContent>
 
@@ -356,30 +411,106 @@ Guidelines:
             <CardHeader>
               <CardTitle>Tools & MCP Servers</CardTitle>
               <CardDescription>
-                Connect external tools and MCP servers to extend agent capabilities
+                Connect external tools and MCP servers to extend agent capabilities.
+                Tools allow your agent to perform actions and retrieve data.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              {tools.length === 0 ? (
-                <div className="text-center py-12">
-                  <p className="text-muted-foreground mb-4">
-                    No tools configured yet
-                  </p>
-                  <p className="text-sm text-muted-foreground">
-                    Tools configuration UI coming soon. For now, agents can be created without tools.
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {tools.map((tool, index) => (
-                    <div key={index} className="p-4 border rounded-lg">
-                      <p className="font-medium">{tool.name}</p>
-                      <p className="text-sm text-muted-foreground">{tool.type}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <MCPToolSelector
+                selectedTools={tools}
+                onToolsChange={setTools}
+              />
             </CardContent>
+            <CardFooter className="flex justify-between items-center p-4">
+              <span className="text-sm text-muted-foreground">Step {step+1} of {STEP_KEYS.length}</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setStep((s) => Math.max(0, s-1))} disabled={step === 0}>Back</Button>
+                <Button variant="outline" size="sm" onClick={() => setStep((s) => Math.min(STEP_KEYS.length-1, s+1))}>Next</Button>
+              </div>
+            </CardFooter>
+          </Card>
+        </TabsContent>
+
+        {/* Memory & Tool Controls Tab */}
+        <TabsContent value="memory">
+          <Card>
+            <CardHeader>
+              <CardTitle>Memory & Tool Controls</CardTitle>
+              <CardDescription>
+                Configure conversation memory and tool usage for this agent.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              <div className="space-y-4">
+                <h4 className="font-semibold">Memory Settings</h4>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label>Strategy</Label>
+                    <Select value={memoryStrategy} onValueChange={(value) => setMemoryStrategy(value as 'window' | 'summary')}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select strategy" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="window">Window</SelectItem>
+                        <SelectItem value="summary">Summary</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Window Size</Label>
+                    <Input
+                      value={memoryWindowSize}
+                      onChange={(event) => setMemoryWindowSize(event.target.value)}
+                      type="number"
+                      min={1}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <Switch checked={includeSystemPrompt} onCheckedChange={setIncludeSystemPrompt} />
+                  <Label>Include system prompt in memory</Label>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <h4 className="font-semibold">Tool Usage</h4>
+                <div className="flex items-center gap-3">
+                  <Switch checked={toolUseEnabled} onCheckedChange={setToolUseEnabled} />
+                  <Label>Enable tools for this agent</Label>
+                </div>
+                <div className="space-y-2">
+                  <Label>Allowed Tools</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {tools.map((tool) => (
+                      <Badge
+                        key={tool.name}
+                        variant={toolAllowlist.includes(tool.name) ? 'default' : 'outline'}
+                        className="cursor-pointer"
+                        onClick={() => {
+                          if (toolAllowlist.includes(tool.name)) {
+                            setToolAllowlist(toolAllowlist.filter((name) => name !== tool.name))
+                          } else {
+                            setToolAllowlist([...toolAllowlist, tool.name])
+                          }
+                        }}
+                      >
+                        {tool.name}
+                      </Badge>
+                    ))}
+                    {tools.length === 0 && (
+                      <p className="text-sm text-muted-foreground">No tools configured yet.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </CardContent>
+            <CardFooter className="flex justify-between items-center p-4">
+              <span className="text-sm text-muted-foreground">Step {step+1} of {STEP_KEYS.length}</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setStep((s) => Math.max(0, s-1))} disabled={step === 0}>Back</Button>
+                <Button variant="outline" size="sm" onClick={() => setStep((s) => Math.min(STEP_KEYS.length-1, s+1))}>Next</Button>
+              </div>
+            </CardFooter>
           </Card>
         </TabsContent>
 
@@ -435,6 +566,13 @@ Guidelines:
                 Click on a variable to remove it. Required variables must be set before users can chat with this agent.
               </p>
             </CardContent>
+            <CardFooter className="flex justify-between items-center p-4">
+              <span className="text-sm text-muted-foreground">Step {step+1} of {STEP_KEYS.length}</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setStep((s) => Math.max(0, s-1))} disabled={step === 0}>Back</Button>
+                <Button variant="outline" size="sm" onClick={() => setStep((s) => Math.min(STEP_KEYS.length-1, s+1))}>Next</Button>
+              </div>
+            </CardFooter>
           </Card>
         </TabsContent>
       </Tabs>
